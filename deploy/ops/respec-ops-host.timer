@@ -1,0 +1,12 @@
+# /etc/systemd/system/respec-ops-host.timer — 1분마다. bootstrap.sh가 설치하고 켬
+[Unit]
+Description=Re:Spec ops metrics every minute
+
+[Timer]
+OnActiveSec=10s
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

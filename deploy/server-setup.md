@@ -139,6 +139,7 @@ Actions 가 막혔을 때: PC 에서 `EC2_HOST=<IP> deploy/build-push.sh` (arm64
 
 `deploy.sh` · `smoke.sh` · `check-env.sh` · `nginx/*` · `bootstrap.sh` 는 root 소유 파일이라 **배포로는 안 바뀜**(배포 열쇠로 자기 실행 파일을 못 바꾸게 한 설계). 이 파일을 바꾸는 PR 은 본문에 "서버 반영: 필요"를 적고, 머지 뒤 같은 명령으로 올려서 `bootstrap.sh --skip-upgrade` 를 다시 돌림(이미 된 것은 건너뛰고 바뀐 파일만 갱신).
 `compose.yml` · `versions.env` · `.env.example` 은 배포(번들)로 자동 반영.
+`deploy/ops/`(운영 지표 호스트 타이머)도 bootstrap 이 설치함 — 확인: `systemctl status respec-ops-host.timer` · 실패 로그 `journalctl -u respec-ops-host -n 20`.
 
 ## 9. 되돌리기
 

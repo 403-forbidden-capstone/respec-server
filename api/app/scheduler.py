@@ -28,6 +28,7 @@ from .core.config import Settings
 from .core.errors import AppError
 from .db import Db, DbError
 from .jobs import JOBS, Job
+from .ops.agent import start_ops_agent
 
 log = logging.getLogger("respec.scheduler")
 
@@ -196,6 +197,7 @@ def main() -> int:
     db = Db(settings)
     runtime.start(settings)  # server 모드 작업이 쓰는 이벤트 루프 · httpx 클라이언트 (프로세스 수명)
     scheduler = Scheduler(db)
+    ops_agent = start_ops_agent(settings)  # 운영 지표 1분 스레드 (app/ops) — 실패해도 작업은 계속
     log.info("scheduler 시작 version=%s jobs=%s", settings.app_version, ",".join(job.name for job in JOBS))
     try:
         # 시간 제한 없는 wait()는 Windows에서 Ctrl+C로 안 깨어남 → 1초 간격으로 돌면서 신호 핸들러가 돌 틈을 줌
@@ -206,6 +208,8 @@ def main() -> int:
                 log.error("scheduler tick 예외: %s", type(exc).__name__)
             stop.wait(1.0)
     finally:
+        if ops_agent is not None:
+            ops_agent.stop()
         try:
             runtime.close()  # httpx 클라이언트 닫기가 실패해도 아래 DB 닫기 · 종료 로그는 남김
         except Exception as exc:  # noqa: BLE001
