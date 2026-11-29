@@ -23,7 +23,7 @@
 
 | 상황 | 결과 |
 |---|---|
-| 정상 토큰 (ES256 · 만료 전 · 발급자 · 대상 · `role=authenticated`) | 통과 |
+| 정상 토큰 (ES256 · 만료 전 · 발급자 · 대상 · `role=authenticated`) | 통과 (사용자당 분당 한도를 넘으면 429 `RATE_LIMITED`) |
 | 헤더 없음 · Bearer 아님 | 401 `AUTH_REQUIRED` "로그인이 필요해요" |
 | 깨진 문자열 · 만료 · `anon` · `service_role` · HS256 위조 · `alg: none` · 모르는 `kid` · 다른 발급자 · 다른 대상 | 401 `AUTH_REQUIRED` "로그인이 만료됐어요…" |
 | 공개 키 목록을 못 받고 캐시도 없음 | 503 `AUTH_UNAVAILABLE` (401이면 앱이 사용자를 로그아웃시키므로 503) |
@@ -151,6 +151,7 @@
 - **DB · 카카오는 바깥에서 기다림을 끊지 않음** (`Policy.wall_clock=False`): 공용 연결 풀(DB · 카카오 · 로그인 확인)의 요청을 끊거나 버려 두고 다음을 보내면 httpcore가 "연결 중" 자리를 영영 남겨, 응답이 느리고 몰릴 때 풀 전체가 막힘(재시작해야 풀림). 시간 제한은 `safety.http_timeout(초)`(연결 · 보내기 · 받기 각각, 풀 기다리기만 30초). 새 호출을 붙일 때 `timeout=safety.http_timeout(seconds)`를 꼭 넘길 것. 예측 · 푸시처럼 `wall_clock`이 켜진 호출은 시간이 지나면 시도를 안 끊고 버려 둠.
 - 차단기 · 몰림에 막혀 **보내지 못한** 길찾기: 도보 구간이면 짧은 값을 내지 않고 길찾기 실패로(대체 값 · 확인 필요), 반복 회차는 하루 몫 · 재시도 기록 없이 다음 실행에서 다시.
 - 장애 흉내 시험: `tests/safety/`.
+- **사용자당 요청 제한**(완결점 2-14, `core/safety/rate.py`): 로그인 토큰의 사용자 id마다 몰아 쓰기 300(`USER_REQUEST_BURST`, 알람 상세 + · - 길게 누르기가 안 막히게) · 1분에 120개씩 다시 참(`USER_REQUESTS_PER_MINUTE`). 넘으면 429 `RATE_LIMITED` + `Retry-After`(초). 틀린 토큰은 안 세고(401), 서버 키 호출(반복 배치)은 제한 없음. 기억하는 사용자 10,000명 상한. `/ops/summary`의 `safety.user_limit`에 막은 수만. nginx의 IP당 제한은 그대로.
 
 ## 장소 함수 (`routers/places.py` · `kakao.py` · `kakao_parse.py` · `core/read.py`, S4 · 완결점 1-12)
 

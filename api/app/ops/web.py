@@ -94,6 +94,7 @@ async def ops_summary(request: Request) -> EdgeJSONResponse:
         reports=state.ops_reports,
         own_capacity=capacity.snapshot(),
         own_safety=safety.registry().snapshot(),
+        user_limit=state.user_limiter.snapshot() if getattr(state, "user_limiter", None) else None,
     )
     return EdgeJSONResponse(body, headers={"Cache-Control": "no-store"})
 

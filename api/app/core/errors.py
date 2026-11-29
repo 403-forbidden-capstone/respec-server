@@ -50,13 +50,16 @@ INTERNAL_MESSAGE = "잠시 후 다시 시도해 주세요"
 
 
 class AppError(Exception):
-    def __init__(self, code: str, message: str, details: Any = None) -> None:
+    def __init__(
+        self, code: str, message: str, details: Any = None, *, headers: dict[str, str] | None = None
+    ) -> None:
         super().__init__(message)
         if code not in ALL_ERROR_STATUS:
             raise ValueError(f"알 수 없는 오류 코드: {code}")
         self.code = code
         self.message = message
         self.details = details
+        self.headers = headers  # 응답 머리글 (예: Retry-After)
 
     @property
     def status(self) -> int:

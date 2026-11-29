@@ -66,3 +66,10 @@ BREAKER_MAX_SAMPLES = 512  # 창 안에 들고 있는 결과 수 상한 (메모�
 # --- 몰림 (동시 수 + 줄 길이) --- 프로세스마다 따로 셈 (api · scheduler)
 LIMITS: dict[str, int] = {"llm": 8, "predict": 2, "kakao": 4}
 QUEUE_SIZE = 20
+
+# --- 사용자당 요청 제한 (완결점 2-14) --- 로그인 토큰의 사용자 id마다. 앱의 정상 사용(장소 검색 타자 · 미리보기 반복)보다 넉넉히.
+# nginx의 IP당 제한(초당 30)은 그대로 — 이것은 한 계정이 여러 기기 · 스크립트로 몰아 보내는 것을 막음
+USER_REQUESTS_PER_MINUTE = 120  # 다시 차는 속도
+# 몰아 쓰기 한도 — 알람 상세의 + · -를 길게 누르면 값마다 미리보기를 불러 초당 17번까지 감(12초면 약 190번)
+USER_REQUEST_BURST = 300
+USER_LIMIT_MAX_USERS = 10_000  # 기억하는 사용자 수 상한 (메모리 고정)
