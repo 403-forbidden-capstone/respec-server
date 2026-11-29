@@ -71,7 +71,9 @@ def create_app(
     )
     app.state.settings = settings
     app.state.user_limiter = UserRateLimiter(
-        safety_config.USER_REQUESTS_PER_MINUTE, safety_config.USER_LIMIT_MAX_USERS
+        safety_config.USER_REQUESTS_PER_MINUTE,
+        safety_config.USER_LIMIT_MAX_USERS,
+        burst=safety_config.USER_REQUEST_BURST,
     )
 
     @app.exception_handler(AppError)

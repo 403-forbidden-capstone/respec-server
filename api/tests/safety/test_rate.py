@@ -30,6 +30,26 @@ def test_분당_한도만큼_몰아_쓰고_다_쓰면_다시_차는_속도로():
     assert limiter.snapshot() == {"per_minute": 60, "tracked": 2, "limited": 3}
 
 
+def test_몰아_쓰기_한도는_따로_길게_눌러도_안_막힘():
+    clock = Clock()
+    limiter = UserRateLimiter(
+        safety.config.USER_REQUESTS_PER_MINUTE, 100, clock, burst=safety.config.USER_REQUEST_BURST
+    )
+    # 앱의 길게 누르기: 60ms마다 한 번, 14초
+    for _ in range(233):
+        assert limiter.take("a") is None
+        clock.now += 0.06
+    # 통은 burst까지만 참
+    clock.now += 3600.0
+    assert [limiter.take("a") for _ in range(300)] == [None] * 300
+    assert limiter.take("a") == 1
+
+
+def one_per_user(monkeypatch, count: int = 1) -> None:
+    monkeypatch.setattr(safety.config, "USER_REQUESTS_PER_MINUTE", count)
+    monkeypatch.setattr(safety.config, "USER_REQUEST_BURST", count)
+
+
 def test_retry_after는_다시_되기까지_초_올림():
     clock = Clock()
     limiter = UserRateLimiter(2, 100, clock)  # 30초에 1개
@@ -52,7 +72,7 @@ def test_사용자_수_상한_넘으면_가장_오래_안_쓴_것부터_버림()
 
 
 def test_한_계정이_몰아_보내면_429와_retry_after_다른_계정은_그대로(make_client, signer, monkeypatch):
-    monkeypatch.setattr(safety.config, "USER_REQUESTS_PER_MINUTE", 5)
+    one_per_user(monkeypatch, 5)
     client = make_client()
     mine = bearer(signer.token())
     assert [client.get("/me", headers=mine).status_code for _ in range(5)] == [200] * 5
@@ -69,7 +89,7 @@ def test_한_계정이_몰아_보내면_429와_retry_after_다른_계정은_그�
 
 
 def test_틀린_토큰은_안_세고_토큰이_없으면_401(make_client, signer, monkeypatch):
-    monkeypatch.setattr(safety.config, "USER_REQUESTS_PER_MINUTE", 1)
+    one_per_user(monkeypatch)
     client = make_client()
     for _ in range(3):
         assert client.get("/me", headers=bearer(signer.token(exp_in=-100))).status_code == 401
@@ -78,7 +98,7 @@ def test_틀린_토큰은_안_세고_토큰이_없으면_401(make_client, signer
 
 
 def test_함수_주소도_같이_세고_서버_키_호출은_제한_없음(make_client, signer, monkeypatch):
-    monkeypatch.setattr(safety.config, "USER_REQUESTS_PER_MINUTE", 1)
+    one_per_user(monkeypatch)
     client = make_client(supabase_publishable_key="sb_publishable_x")
     mine = bearer(signer.token())
     assert client.post("/fn/place-search", json={}, headers=mine).status_code == 400  # 토큰 확인 뒤 입력 검사
@@ -93,7 +113,7 @@ def test_함수_주소도_같이_세고_서버_키_호출은_제한_없음(make_
 
 def test_summary에_합계만(make_client, signer, monkeypatch):
     monkeypatch.setenv("OPS_KEY", "k" * 40)
-    monkeypatch.setattr(safety.config, "USER_REQUESTS_PER_MINUTE", 1)
+    one_per_user(monkeypatch)
     client = make_client()
     mine = bearer(signer.token())
     client.get("/me", headers=mine)
