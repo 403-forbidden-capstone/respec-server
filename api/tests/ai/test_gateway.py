@@ -203,6 +203,22 @@ def test_429는_2초_안에_다시_하라고_할_때만_같은_모델로(retry_a
     assert client.models == [PRIMARY] * primary_calls + [FALLBACK]
 
 
+@pytest.mark.parametrize(
+    ("error", "billed"),
+    [
+        (LlmClientError("rate_limit", "429", status=429), False),
+        (LlmClientError("server", "500", status=500), False),
+        (LlmClientError("auth", "401", status=401), False),
+        (LlmClientError("timeout", "느림"), True),
+        (LlmClientError("connection", "끊김"), True),
+    ],
+)
+def test_오류_상태로_온_답은_장부에_안_셈_결과를_모르면_입력만큼(error, billed):
+    gw = gateway(FakeLlm(primary=[error], fallback=[error]))
+    assert not run(ask(gw)).ok
+    assert (gw.ledger.spent > 0) is billed and gw.ledger.reserved == pytest.approx(0)
+
+
 def test_대체도_실패하면_처음_실패를_답하고_까닭에_둘_다():
     client = FakeLlm(
         primary=[LlmClientError("timeout", "느림")],

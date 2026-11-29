@@ -251,6 +251,8 @@ class _Run:
                 False, model, "TIMEOUT", f"응답이 {self.timeout:g}초(또는 남은 시간) 안에 오지 않음"
             )
         except LlmClientError as exc:
+            if exc.status is not None:
+                actual = 0.0  # 공급자가 오류 상태로 답한 요청은 청구되지 않음 (429가 이어져도 상한이 안 닳게)
             reason = f"{exc.kind}{f' {exc.status}' if exc.status else ''}: {exc}"
             return _Outcome(
                 False, model, _CODE_OF_KIND.get(exc.kind, "UPSTREAM"), reason, request_id=exc.request_id
@@ -261,7 +263,7 @@ class _Run:
             if sent == 0:
                 self.gateway.ledger.settle(reserved, 0.0)
             else:
-                # 보냈는데 답(사용량)이 없으면(시간 초과 · 헤징에서 진 쪽 취소) 입력 어림만큼 쓴 것으로
+                # 보냈는데 결과를 모르면(시간 초과 · 연결 끊김 · 헤징에서 진 쪽 취소) 입력 어림만큼 쓴 것으로
                 self.gateway.ledger.settle(
                     reserved, actual if actual is not None else self.estimate(model)[1]
                 )
