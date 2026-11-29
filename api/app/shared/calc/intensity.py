@@ -1,4 +1,4 @@
-"""본 레포 supabase/functions/_shared/calc/intensity.ts의 서버판 (기준 b140f70) — ALG-02 알람 강도, D56 1 기본안 → D69
+"""본 레포 supabase/functions/_shared/calc/intensity.ts의 서버판 (기준 d5fa55cd) — ALG-02 알람 강도, D56 1 기본안 → D69
 
 (정한 것, 10/26: 기본 강도는 보통, 약은 사용자가 직접 고를 때만)
   자동 = 보통(1)에서 시작해 올림 규칙을 단계로 더함, 상한 강(2). 중요도 낮음(LOW)이어도 기본은 보통(약으로 내려가지 않음)
@@ -92,14 +92,18 @@ def resolve_intensity(
     late_count_4w: float,
     overrides: dict[IntensityAxis, Level | None] | None = None,
     wake_sensitivity: WakeSensitivity | None = None,
+    voice_default: Level | None = None,
 ) -> dict[str, Any]:
-    """overrides = {sound?, voice?, vibration?} — 직접 고른 단계(없거나 None이면 자동)"""
+    """overrides = {sound?, voice?, vibration?} — 직접 고른 단계(없거나 None이면 자동)
+
+    voice_default = 설정 > AI 음성 브리핑에서 고른 말소리(profiles.preferred_voice_tone). 이 일정에서 말소리를 직접 안 골랐을 때만 자동 대신 씀"""
     overrides = overrides if overrides is not None else {}
     auto = auto_level(importance, late_count_4w, wake_sensitivity)
 
     def axis(a: IntensityAxis) -> dict[str, Any]:
         picked = overrides.get(a)
-        return {"level": picked, "manual": True} if picked is not None else {"level": auto, "manual": False}
+        base = voice_default if a == "voice" and voice_default is not None else auto
+        return {"level": picked, "manual": True} if picked is not None else {"level": base, "manual": False}
 
     axes = {"sound": axis("sound"), "voice": axis("voice"), "vibration": axis("vibration")}
     return {

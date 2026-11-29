@@ -57,6 +57,7 @@ DATA_TABLES = [
     "push_tokens",
     "rate_limit_events",
     "roll_attempts",
+    "routine_suggestions",
     "routines",
     "sharing_permissions",
     "todos",
@@ -82,6 +83,7 @@ DUMP_TABLES = [
     "push_tokens",
     "push_tickets",
     "alarm_suggestions",
+    "routine_suggestions",
 ]
 MASK_COLUMNS = {
     "created_at",
@@ -209,7 +211,13 @@ values
 on conflict (user_id) do update set nickname = excluded.nickname, timezone = excluded.timezone, default_buffer_minutes = excluded.default_buffer_minutes,
   default_transport = excluded.default_transport, home_name = excluded.home_name, home_lat = excluded.home_lat, home_lng = excluded.home_lng,
   default_prepare_minutes = excluded.default_prepare_minutes, wake_sensitivity = excluded.wake_sensitivity, wake_margin = excluded.wake_margin, handle = excluded.handle,
-  wake_ping_enabled = true;
+  wake_ping_enabled = true, preferred_voice_tone = null, default_outing_prep_minutes = null, ml_age_years = null, ml_profile_consented_at = null;
+"""
+# 순수 준비시간의 기록 보정은 시험 계정 A만 켬 (서버가 설정 표를 30초 담아 두므로 경우마다 같은 값). 설정값 · 동의가 없는 경우에는 아무 영향 없음.
+# Edge 쪽 같은 설정은 patch_edge_expo.py가 쓰는 functions/.env
+PURE_PREP_SETTINGS = """
+update public.server_settings set value = case key when 'pure_prep_apply_enabled' then '1' else '{A}' end
+ where key in ('pure_prep_apply_enabled', 'pure_prep_allowed_user_ids');
 """
 
 
@@ -219,6 +227,7 @@ def reset(extra_sql: str = "") -> None:
     parts = [
         f"truncate {', '.join('public.' + t for t in DATA_TABLES)} restart identity cascade;",
         BASE_PROFILES.format(**ids),
+        PURE_PREP_SETTINGS.format(**ids),
     ]
     parts.append("update public.server_routes set mode = 'edge'; delete from public.server_route_users;")
     # 요청 키 표(private, 저장 DB 함수 이후 마이그레이션이 만듦)도 비움 — 경우 사이에 키가 남아 다음 경우가 다시 돌려주기로 번지지 않게. 표가 없는 옛 스택은 건너뜀

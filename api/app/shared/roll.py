@@ -1,4 +1,4 @@
-"""본 레포 supabase/functions/_shared/roll.ts의 서버판 (기준 b140f70) — 반복 다음 회차 만들기 (alarm-roll의 본문)
+"""본 레포 supabase/functions/_shared/roll.ts의 서버판 (기준 d5fa55cd) — 반복 다음 회차 만들기 (alarm-roll의 본문)
 
 반복 약속 · 일정 없는 반복 알람은 앞으로 14일치 회차(약속 시각 ∈ (지금, 지금 + 14일))를 회차마다 새 행으로 미리 만들고, 지난 회차 행은 기록으로 남김 (D4 A).
 루틴은 회차 행을 따로 만들지 않고 같은 알람 행의 시각만 다음 발생으로 옮김.
@@ -37,6 +37,7 @@ from .calc import (
     next_routine_at,
     parse_recurrence,
 )
+from .calc.pure_prep_basis import choose_pure_prep_basis
 from .commit_core import diff_alarms, resolve_enabled
 from .db import db_fail, must
 from .draft import PlaceInput
@@ -50,12 +51,20 @@ from .plan import (
     load_participant,
     load_prepare_stats,
     load_profile,
+    load_pure_prep_candidate,
     load_same_day_wake,
     load_series_appointment,
     load_series_appointments,
     load_travel_samples,
 )
-from .plan_core import PlanDraft, PlanInputs, compute_plan, resolve_basics, without_friend_times
+from .plan_core import (
+    PlanDraft,
+    PlanInputs,
+    compute_plan,
+    pure_prep_persistence_of,
+    resolve_basics,
+    without_friend_times,
+)
 from .ring_package import build_ring_packages, subtitle_for
 from .route import ResolvedTravel, TravelChoice, TravelDeps, resolve_auto_travel
 from .supabase import Db
@@ -316,6 +325,7 @@ def plan_occurrence(
     travel: Any,
     same_day_wake: bool,
     base_had_earlier_wake: bool | None = None,
+    pure_prep_candidate: dict[str, Any] | None = None,
 ) -> PlannedOccurrence:
     now, profile, time_zone = ctx.now, ctx.profile, ctx.time_zone
     appointment, participant = base.appointment, base.participant
@@ -364,6 +374,7 @@ def plan_occurrence(
             stats=ctx.stats,
             late_count4w=ctx.late_count4w,
             same_day_wake=same_day_wake,
+            pure_prep_candidate=pure_prep_candidate,
             **extra,
         )
         return inputs, compute_plan(inputs, resolved_travel_of(travel), "save")
@@ -410,7 +421,17 @@ def plan_occurrence(
                 "est_travel_minutes": plan.travel_minutes,
                 "travel_source": travel.source,
                 "prepare_minutes": plan.prepare["minutes"],
+                "prepare_value_source": "AUTO"
+                if plan.prepare_target == "PREPARE_START_TO_DEPART"
+                else (
+                    participant["prepare_value_source"]
+                    if participant.get("prepare_value_source") is not None
+                    else "LEGACY"
+                ),
+                **pure_prep_persistence_of(plan, inputs.pure_prep_candidate),
                 "buffer_minutes": basics.buffer_minutes,
+                "wake_detached": not plan.with_wake
+                and any(x["kind"] == "WAKE" for x in plan.chain),  # 따로 울리는 기상(#624)
             },
             "items": [{"title": title, "due_date": occ["date"]} for title in base.items],
         },
@@ -1181,6 +1202,24 @@ class RollRun:
         else:
             base_had_earlier_wake = False
 
+        # 새 회차도 미리 보기 · 저장과 같은 순수 준비시간 선택을 씀 — 다음 날에 기상 → 출발 C1/W4로 되돌아가지 않게.
+        # 개인 반복 자동 알람만 기록 · 모델, 공동 약속은 설정값만, 직접 값은 그대로
+        if base.appointment.get("group_id") is not None:
+            pure = choose_pure_prep_basis(profile_minutes=ctx.profile.get("default_outing_prep_minutes"))
+        else:
+            pure = await load_pure_prep_candidate(
+                read,
+                task.user_id,
+                ctx.profile,
+                now,
+                occ["at"],
+                allow_live_model=base.participant.get("prepare_value_source") != "MANUAL"
+                and not any(
+                    a.get("alarm_type") in ("WAKE", "PREPARE") and a.get("time_source") == "MANUAL"
+                    for a in base.alarms
+                ),
+            )
+
         def plan_for(travel: Any) -> PlannedOccurrence:
             return plan_occurrence(
                 ctx,
@@ -1189,6 +1228,7 @@ class RollRun:
                 travel=travel,
                 same_day_wake=same_day_wake,
                 base_had_earlier_wake=base_had_earlier_wake,
+                pure_prep_candidate=pure,
             )
 
         # 이동시간 — 직접 입력(MANUAL)은 그 분 그대로(길찾기 없음), 아니면 회차마다 길찾기 1번

@@ -102,27 +102,14 @@ def test_delete_mode_범위별_지우기_방식():
     assert delete_mode(recurring=True, group=True, scope="following") == "ROW"
 
 
-def test_editor_verdict_만든_사람만():
-    """editorVerdict: 만든 사람만 · 못 찾음 · 공동 약속의 참여만 한 사람"""
+def test_editor_verdict_개인은_만든_사람_공동은_그룹원():
+    """editorVerdict (#619): 개인 약속은 만든 사람만, 공동 약속은 만든 사람과 상관없이 OK (그룹 참여는 _assert_group_member · RLS가 봄)"""
     assert editor_verdict(row=None, user_id="a") == "NOT_VISIBLE"
     assert editor_verdict(row={"creator_id": "a", "group_id": None}, user_id="a") == "OK"
+    assert editor_verdict(row={"creator_id": "a", "group_id": None}, user_id="b") == "NOT_VISIBLE"
     assert editor_verdict(row={"creator_id": "a", "group_id": "g"}, user_id="a") == "OK"
-    assert editor_verdict(row={"creator_id": "a", "group_id": "g"}, user_id="b") == "NOT_CREATOR"
-
-
-def test_x_appt_01_editor_verdict_만든_사람이_빈_공동_약속은_참여한_그룹원이():
-    """X-APPT-01 editorVerdict: 만든 사람이 비어 있는 공동 약속은 참여한 그룹원이 고치고 지움 — 참여 안 한 사람 · 개인 약속은 거절"""
-    orphan = {"creator_id": None, "group_id": "g"}
-    assert editor_verdict(row=orphan, user_id="b", participating=True) == "OK"
-    assert editor_verdict(row=orphan, user_id="b", participating=False) == "NOT_CREATOR"
-    assert editor_verdict(row=orphan, user_id="b") == "NOT_CREATOR"
-    personal = {"creator_id": None, "group_id": None}
-    assert editor_verdict(row=personal, user_id="b", participating=True) == "NOT_CREATOR"
-    # 만든 사람이 있으면 참여자도 못 지움
-    assert (
-        editor_verdict(row={"creator_id": "a", "group_id": "g"}, user_id="b", participating=True)
-        == "NOT_CREATOR"
-    )
+    assert editor_verdict(row={"creator_id": "a", "group_id": "g"}, user_id="b") == "OK"
+    assert editor_verdict(row={"creator_id": None, "group_id": "g"}, user_id="b") == "OK"
 
 
 # ---- 고친 값 반영 ----

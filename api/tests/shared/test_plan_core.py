@@ -990,8 +990,12 @@ def test_explicit_choices_are_respected():
         ),
         api(30),
     )
-    assert manual.with_wake is True
-    assert text(manual)[:1] == ["WAKE 15:00*"]
+    # 자동으로는 기상이 없는 일정이라 기상은 따로 울리고(#624), 준비 · 출발은 기상 없는 계산 — with_wake는 '준비가 기상을 따라가는지'
+    assert manual.with_wake is False
+    auto = compute_plan(
+        base(draft=PlanDraft(at=kst(22, 1080), destination=dest("강남역")), now=kst(22, 400)), api(30)
+    )
+    assert text(manual) == ["WAKE 15:00*", *text(auto)]
     # with_wake false는 원래대로 기상 없음 (오전 일정이어도)
     off = compute_plan(base(draft=PlanDraft(at=kst(22, 600), destination=dest(), with_wake=False)), api(50))
     assert off.with_wake is False

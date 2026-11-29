@@ -70,6 +70,7 @@
 | `HEALTH_DEEP_CACHE_SECONDS` | 아니오 | `/health/deep` 결과 재사용 시간(초), 기본 5, **0~60만 받음**. 0은 캐시만 끔(확인은 한 번에 하나씩 순서대로 함) |
 | `LOG_LEVEL` | 아니오 | 기본 `INFO` (대소문자 무관, DEBUG · INFO · WARNING · ERROR · CRITICAL) |
 | `PREPARE_ML_URL` · `PREPARE_ML_API_TOKEN` | 아니오 | 준비시간 예측 서버 주소 · 토큰(비밀). 둘 다 있어야 예측 호출 후보가 됨. **켜기 조건 3개(켜짐 · 허용 계정 · 코드북 판)는 env가 아니라 아래 서버 설정 표** |
+| `PURE_PREP_HISTORY_ENABLED` | 아니오 | `1`이면 순수 준비시간을 준비 시작 → 출발 기록으로 보정(Edge 비밀 `PURE_PREP_HISTORY_ENABLED`와 같음). 서버 설정 표 `pure_prep_apply_enabled` · `pure_prep_allowed_user_ids`가 허용하고 본인 동의가 있을 때만. 없으면 사용자가 설정한 값만 씀 |
 | `OPS_KEY` | 아니오 | `/ops/summary`의 `X-Ops-Key`(GitHub Action용). 24글자보다 짧으면 없는 것으로 봄 |
 | `OPS_ALLOWED_USER_IDS` | 아니오 | `/ops/summary`를 로그인 토큰으로 볼 Supabase 계정 id(쉼표). 비면 로그인으로는 아무도 못 봄 |
 | `OPS_API_URL` | 아니오 | scheduler의 운영 스레드가 api를 부르는 주소. 기본 `http://api:8000`(compose 서비스 이름). compose 밖에서 둘을 직접 띄울 때만 |

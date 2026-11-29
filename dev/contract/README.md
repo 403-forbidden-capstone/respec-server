@@ -25,7 +25,7 @@
 | 서버 의존성 | `cd api && uv sync` ([docs/local-dev.md](../../docs/local-dev.md) 1단계). `api/.venv`가 있어야 예약 작업 실행기(`server_job.py`)가 돎 |
 | `SUPABASE_PUBLISHABLE_KEY` | 따로 할 일 없음 — `local_stack.py env`가 `api.env`에 안 써 주는 이 키(없으면 서버가 `NOT_CONFIGURED` 503)를 시험 틀이 로컬 스택 `supabase status -o env`의 anon 키로 채워 서버에 넘김(`api.env`는 안 고침). 직접 적으려면 `npx supabase@2.119.0 --workdir dev/.stack status -o env`의 `PUBLISHABLE_KEY`(없으면 `ANON_KEY`) 값을 `dev/.stack/api.env`에 `SUPABASE_PUBLISHABLE_KEY=<값>` 한 줄로 |
 | 가짜 Expo 서버 (28999) | `python dev/contract/fake_expo.py` |
-| Edge 사본의 Expo 주소를 가짜로 | `python dev/contract/patch_edge_expo.py` (`dev/.stack` 안 사본만 고침. `prepare`를 다시 하면 되돌아가니 그 뒤엔 다시 실행) |
+| Edge 사본의 Expo 주소를 가짜로 | `python dev/contract/patch_edge_expo.py` (`dev/.stack` 안 사본만 고침. 순수 준비시간 시험의 켜기 값도 사본 `functions/.env`에 씀 — 비밀값 아님. `prepare`를 다시 하면 되돌아가니 그 뒤엔 다시 실행하고, 띄워 둔 `functions serve`는 다시 띄움) |
 | Edge 띄우기 | `npx supabase@2.119.0 --workdir dev/.stack functions serve` |
 | 서버 띄우기 | `cd api && uv run --env-file ../dev/.stack/api.env python ../dev/contract/serve_server.py` (28000. uvicorn과 같고 Expo 주소만 가짜). **local-dev.md 5단계의 서버(방법 A · B 모두 같은 28000)는 띄우지 말고 이걸로 대신함** |
 
@@ -34,7 +34,7 @@ Edge는 도커 안에서 돌아 가짜 서버를 `host.docker.internal:28999`로
 ## 실행
 
 ```bash
-python dev/contract/run.py                          # 전부 (8그룹 · 246경우, 6분쯤)
+python dev/contract/run.py                          # 전부 (9그룹 · 362경우, 8분쯤)
 python dev/contract/run.py --group wake,editpush    # 그룹만
 python dev/contract/run.py --only "토큰 없음"        # 이름에 글자가 든 경우만
 python dev/contract/run.py --out dev/.stack/계약시험.json   # 경우별 요약(응답 · 보낸 푸시)과 다른 곳을 저장 (dev/.stack은 .gitignore 대상)
@@ -44,18 +44,19 @@ python dev/contract/run.py --out dev/.stack/계약시험.json   # 경우별 요�
 |---|---|---|
 | `suggest` | alarm-suggest (미리보기) | 41 |
 | `commit` | alarm-commit (저장) | 47 |
-| `roll` | alarm-roll (본인 길 · 배치) | 24 |
-| `edit` | appointment-edit (수정 · 삭제 · 복원 · 나가기) | 50 |
+| `roll` | alarm-roll (본인 길 · 배치) | 23 |
+| `edit` | appointment-edit (수정 · 삭제 · 복원 · 나가기) | 51 |
 | `wake` | wake-check — 본인 미확인 · 친구 '깨워 볼까요?' · 후속 '일어났어요' | 30 |
 | `editpush` | appointment-edit 공동 약속 푸시 — 바뀜 · 취소 · 조용한 푸시 · 확인 필요 | 20 |
 | `suggestgen` | suggestion-generate (후보 · 만든 수 · 건너뛴 수 · 두 번째 실행) | 18 |
-| `keys` | alarm-commit 요청 키(`Idempotency-Key`) — **서버만**(Edge는 키를 무시): 같은 키 · 같은 요청 → 같은 응답 · 행 안 늘어남, 같은 키 · 다른 본문 → 409, 키 길이 · 글자 경계, 사용자별 키, 실패한 요청의 키는 안 남음 | 16 |
+| `sync` | 11/15 뒤 바뀐 알람 동작 — 말소리 설정 · 늦잠 지각 기록 · 순수 준비시간(설정 · 기록 보정) · 장소 미정 저장 · 따로 울리는 기상 · 일정 없는 기상 합치기 · 만든 사람이 아닌 그룹원의 수정 · 삭제 · 루틴 제안 (`cases_sync.py`) | 115 |
+| `keys` | alarm-commit 요청 키(`Idempotency-Key`) — **서버만**(Edge는 키를 무시): 같은 키 · 같은 요청 → 같은 응답 · 행 안 늘어남, 같은 키 · 다른 본문 → 409, 키 길이 · 글자 경계, 사용자별 키, 실패한 요청의 키는 안 남음, 장소 미정 저장의 `resend` 다시 보내기 | 17 |
 
 출력: `같음` / `다름` + `[Edge 상태/서버 상태 행:표별 행 수 푸시:보낸 수 응답:…]`. 다른 경우는 다른 곳을 `$.body.…` 경로로 최대 12줄 보여 줌.
 
 ## 무엇을 견주나
 
-- 응답 상태 · 본문, DB 표(`appointments` · `appointment_participants` · `alarms` · `user_edit_logs` · `roll_attempts` · `groups` · `group_members` · `push_sends` · `alarm_events` · `push_tokens` · `push_tickets` · `alarm_suggestions`)의 행.
+- 응답 상태 · 본문, DB 표(`appointments` · `appointment_participants` · `alarms` · `user_edit_logs` · `roll_attempts` · `groups` · `group_members` · `push_sends` · `alarm_events` · `push_tokens` · `push_tickets` · `alarm_suggestions` · `routine_suggestions`)의 행.
 - 푸시: 가짜 Expo가 받은 메시지(받는 토큰 · 제목 · 본문 · 채널 · 데이터 · 조용한 푸시 여부)를 내용순으로. 호출마다 따로 거둠.
 - 뺀 것: `request_id` · 행 id(새로 생긴 것은 `<새N>`으로 번호 매김) · 만든 · 고친 · 보낸 시각 · 초대 코드. 이 값들은 같은지 못 봄.
 - 예약 작업(wake-check · suggestion-generate)은 서버에 HTTP 길이 없어 `server_job.py`가 스케줄러가 부르는 본문(`app/jobs_server.py`)을 지금 시각으로 한 번 돌리고 Edge 응답과 같은 모양의 JSON을 견줌. Edge는 서비스 키로 HTTP 호출.
@@ -71,4 +72,5 @@ python dev/contract/run.py --out dev/.stack/계약시험.json   # 경우별 요�
 
 ## 알려진 차이
 
+- 장소를 안 정한 일정에 `alarm-suggest` · `alarm-commit`을 부르면 Edge · 서버 **둘 다 500**(`INTERNAL`) — 다른 점은 아니지만 본 레포 동작에 남은 문제. `sync/장소 미정 …(둘 다 500)` 두 경우가 지금 모습을 기록함
 - `토큰 없음(401)`: `verify_jwt = true`인 함수(alarm-suggest · alarm-commit · appointment-edit)는 Edge 게이트웨이가 본문(`{code: UNAUTHORIZED_NO_AUTH_HEADER, message, msg}`)을 만들고, 서버는 `{error: {code: AUTH_REQUIRED, message}}`. 상태는 둘 다 401이고 앱(`mobile/src/lib/edge.ts`)은 상태로 `AUTH_REQUIRED`를 골라 영향 없음.

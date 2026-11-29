@@ -1,4 +1,4 @@
-"""본 레포 supabase/functions/_shared/commit.ts의 서버판 (기준 b140f70) — alarm-commit이 DB에 쓰는 부분
+"""본 레포 supabase/functions/_shared/commit.ts의 서버판 (기준 d5fa55cd) — alarm-commit이 DB에 쓰는 부분
 
 읽기는 부른 사람의 RLS 클라이언트로, 쓰기는 service_role로 DB 함수 하나(public.alarm_commit_apply)를 한 번 불러서 — 약속 → 참여 조건 → 알람(고치기 · 만들기 · 지우기)
 → 고친 값 기록이 한 트랜잭션이라 중간에 실패하면 전부 취소됨 (TS commit.ts는 PostgREST로 따로 써서 손으로 되돌렸지만 서버판은 이 방식 — 정할 일 0-10).
@@ -7,18 +7,26 @@
 """
 
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from ..core.errors import AppError
-from .calc.intensity import auto_level, resolve_intensity, wake_sensitivity_of
+from .calc.intensity import (
+    AXES_PICKER_ENABLED,
+    auto_level,
+    level_of_voice_tone,
+    resolve_intensity,
+    wake_sensitivity_of,
+)
 from .commit_core import build_edit_log_rows, diff_alarms
 from .db import db_fail, must
 from .draft import UNSET
-from .js import ms, parse_iso, to_iso
+from .js import js_trim, ms, parse_iso, to_iso
+from .plan import ALARM_COLUMNS as PLAN_ALARM_COLUMNS
 from .plan import load_profile
-from .plan_core import Plan, PlanDraft, PlanInputs, resolve_overrides
+from .plan_core import Plan, PlanDraft, PlanInputs, pure_prep_persistence_of, resolve_overrides
 from .ring_package import AppointmentNotice, build_ring_packages, canceled_alarm_ids, subtitle_for
 from .supabase import Db
 from .tz import local_day_range
@@ -191,6 +199,8 @@ async def persist_appointment(
     created: Any = None,  # 새 약속이면 (기존 약속이면 없음 — 기존 약속은 안 고침, D41)
     key: str | None = None,  # 요청 키 (Idempotency-Key 헤더). 없으면 중복 방지 없음
     request_hash: str | None = None,  # 요청 본문 해시 — 같은 키로 다른 내용을 가려냄
+    link_wake: dict[str, Any]
+    | None = None,  # 이 약속 기상으로 합칠 일정 없는 기상 알람 (load_linkable_wake) — 약속 알람과 같은 트랜잭션에서 지움
 ) -> dict[str, Any]:
     user_id, now = ctx.user_id, ctx.now
     # 지난 공동 약속에는 참여 조건을 새로 만들 수 없음 (9-32 · DB 정책 appointment_participants_insert_own와 같은 규칙). 이미 참여 중인 사람의 고치기는 그대로.
@@ -249,22 +259,17 @@ async def persist_appointment(
         "est_travel_minutes": plan.travel_minutes,
         "travel_source": travel.source,
         "prepare_minutes": plan.prepare["minutes"],
+        # prepare_minutes는 기상 → 출발 그대로. 순수 준비시간(준비 시작 → 출발)은 계산이 실제로 쓴 때만 따로 저장 (안 썼으면 세 칸 None)
+        **pure_prep_persistence_of(plan, inputs.pure_prep_candidate),
         "buffer_minutes": plan.basics.buffer_minutes,
+        # 따로 울리는 기상(#624) — 준비가 기상을 따라가지 않음 (앱 H03 · 다음 재계산이 읽음)
+        "wake_detached": not plan.with_wake and any(x["kind"] == "WAKE" for x in plan.chain),
     }
-    # Legacy prepare_minutes is still wake->departure. Persist the distinct
-    # preparation-start->departure quantity only when actually applied.
-    if plan.prepare_target == "PREPARE_START_TO_DEPART" and inputs.pure_prep_candidate:
-        pure = round(plan.prepare["minutes"] - (plan.before_prepare_minutes if plan.with_wake else 0))
-        if 5 <= pure <= 240 and pure == round(inputs.pure_prep_candidate["minutes"]):
-            candidate = inputs.pure_prep_candidate
-            participant_fields.update(
-                {
-                    "outing_prep_minutes": pure,
-                    "outing_prep_source": candidate["source"],
-                    "outing_prep_model": candidate.get("model") if candidate["source"] == "MODEL" else None,
-                    "prepare_value_source": "AUTO",
-                }
-            )
+    # 옛 앱은 prepare_value_source를 안 보냄 — 숫자만 오면 자동 값인지 직접 값인지 알 수 없어 LEGACY로 낮춤 (AUTO로 남기지 않음)
+    if draft.prepare_value_source:
+        participant_fields["prepare_value_source"] = draft.prepare_value_source
+    elif draft.prepare_minutes is not None:
+        participant_fields["prepare_value_source"] = "LEGACY"
     if inputs.participant:
         participant_id = inputs.participant["participant_id"]
         participant = {"participant_id": participant_id, "is_new": False, "fields": participant_fields}
@@ -301,6 +306,13 @@ async def persist_appointment(
         ],
     ]
 
+    # 사용자가 합치기로 고른 일정 없는 기상 알람 — 약속 알람(같은 시각)과 한 트랜잭션에서 지움. 지워진 알람은 canceled_alarm_ids에도 실림
+    before = list(inputs.existing_alarms)
+    removes = list(diff_remove)
+    if link_wake:
+        before.append(link_wake)
+        removes.append(link_wake["alarm_id"])
+
     # 4. 고친 값 기록 (user_edit_logs) — 요청에 담긴 것만
     edit_logs = build_edit_log_rows(user_id, appointment_id, saved_alarms, edits) if edits else []
 
@@ -317,9 +329,9 @@ async def persist_appointment(
             participant=participant,
             alarm_updates=alarm_updates,
             alarm_inserts=alarm_inserts,
-            alarm_removes=list(diff_remove),
+            alarm_removes=removes,
             edit_logs=edit_logs,
-            before=inputs.existing_alarms,
+            before=before,
         ),
         "고칠 약속 알람을 찾을 수 없어요",
     )
@@ -344,6 +356,154 @@ async def persist_appointment(
         "canceled_alarm_ids": canceled_alarm_ids(before=saved["before"], after=after),
         "warnings": plan.warnings,
     }
+
+
+# ---------------------------------------------------------------------------
+# 장소 미확정 일정 (AI 대화 — 장소를 확인하지 못함)
+# ---------------------------------------------------------------------------
+
+RESEND_WINDOW = timedelta(minutes=10)  # 앱 요청 키 수명(commitKey.ts COMMIT_KEY_TTL_MS)과 같음
+
+
+def _place_pending_response(appointment_id: str, participant_id: str) -> dict[str, Any]:
+    return {
+        "appointment_id": appointment_id,
+        "participant_id": participant_id,
+        "alarms": [],
+        "ring_packages": [],
+        "canceled_alarm_ids": [],
+        "warnings": [
+            {
+                "code": "PLACE_PENDING",
+                "message": "장소를 정하지 않아 알람은 만들지 않았어요. 장소를 정한 뒤 알람을 확인해 주세요",
+            }
+        ],
+    }
+
+
+async def commit_place_pending(
+    ctx: CommitCtx,
+    *,
+    appointment: Any,
+    key: str | None = None,
+    request_hash: str | None = None,
+) -> dict[str, Any]:
+    """제목 · 시각만으로 일정과 내 참여 행을 만듦. 장소는 빈 이름 · 좌표 없음(dest_name NOT NULL은 '' 허용), 이동시간은 NULL(추측하지 않음),
+    알람은 하나도 만들지 않음. 쓰기는 DB 함수 alarm_commit_apply 하나(한 트랜잭션) — Edge는 두 번 써서 손으로 되돌림.
+    두 번 저장은 요청 키와, 다시 보낸 요청(resend)의 같은 일정 찾기가 막음"""
+    user_id, now = ctx.user_id, ctx.now
+    title, at, importance = appointment.title, appointment.at, appointment.importance
+    if ms(at) < ms(now):
+        raise AppError("UNPROCESSABLE", "이미 지난 시각의 일정이에요", {"reason": "PAST_TIME"})
+    # 다시 보낸 요청만: 방금(10분 안) 만든 같은 제목 · 시각의 장소 미정 개인 일정이 있으면 새로 만들지 않고 그 일정을 돌려줌.
+    #   새 요청은 같은 제목 · 시각이어도 사용자가 일부러 하나 더 만든 것이라 막지 않음
+    #   shortcut: 응답을 잃은 첫 요청이 저장 전에 실패했고 10분 안에 같은 일정을 따로 만든 적이 있으면 그 일정을 돌려줌 (Edge와 같음)
+    if appointment.resend:
+        same = must(
+            "appointments same place-pending",
+            await ctx.user_db.from_("appointments")
+            .select("appointment_id")
+            .eq("creator_id", user_id)
+            .eq("title", title)
+            .eq("appointment_at", to_iso(at))
+            .eq("dest_name", "")
+            .is_("group_id", None)
+            .gte("created_at", to_iso(now - RESEND_WINDOW))
+            .order("created_at", ascending=False)
+            .limit(1),
+        )
+        if same:
+            mine = must(
+                "appointment_participants same place-pending",
+                await ctx.user_db.from_("appointment_participants")
+                .select("participant_id")
+                .eq("appointment_id", same[0]["appointment_id"])
+                .eq("user_id", user_id)
+                .maybe_single(),
+            )
+            if mine:
+                return _place_pending_response(same[0]["appointment_id"], mine["participant_id"])
+    profile = await load_profile(ctx.user_db, user_id)
+    appointment_id, participant_id = _new_id(), _new_id()
+    saved = await _apply(
+        ctx,
+        _rpc_args(
+            ctx,
+            key=key,
+            request_hash=request_hash,
+            mode="APPOINTMENT",
+            appointment={
+                "appointment_id": appointment_id,
+                "creator_id": user_id,
+                "group_id": None,
+                "title": title,
+                "appointment_at": to_iso(at),
+                "dest_name": "",
+                "dest_lat": None,
+                "dest_lng": None,
+                "importance": importance,
+                "recurrence_rule": None,
+                "created_at": to_iso(now),
+            },
+            appointment_ref=None,
+            participant={
+                "participant_id": participant_id,
+                "is_new": True,
+                "fields": {
+                    "transport_type": appointment.transport or profile["default_transport"],
+                    "est_travel_minutes": None,
+                    "buffer_minutes": profile["default_buffer_minutes"],
+                },
+            },
+            alarm_updates=[],
+            alarm_inserts=[],
+            alarm_removes=[],
+            edit_logs=[],
+            before=[],
+        ),
+        "일정을 저장하지 못했어요",
+    )
+    return _place_pending_response(saved["appointment"]["appointment_id"], saved["participant_id"])
+
+
+# 약속 기상으로 합칠 수 있는 일정 없는 기상 알람 — 내 것 · 약속 · 루틴과 연결 안 됨 · 반복 아님. 없으면 None
+#   alarms.participant_id는 keep_keys 트리거가 못 바꾸게 해서 행을 옮기지 않음: 약속 기상을 이 알람 시각(직접 고름)으로 만들고 이 알람은 지움 (persist_appointment link_wake)
+async def load_linkable_wake(ctx: CommitCtx, alarm_id: str) -> dict[str, Any] | None:
+    return must(
+        "alarms link wake",
+        await ctx.user_db.from_("alarms")
+        .select(PLAN_ALARM_COLUMNS)
+        .eq("alarm_id", alarm_id)
+        .eq("user_id", ctx.user_id)
+        .eq("alarm_type", "WAKE")
+        .is_("participant_id", None)
+        .is_("routine_id", None)
+        .is_("recurrence_rule", None)
+        .maybe_single(),
+    )
+
+
+def assert_link_wake(
+    plan: Plan, draft: PlanDraft, link_wake: dict[str, Any] | None, existing: Sequence[dict[str, Any]]
+) -> None:
+    """합치기 요청 검사 (계산 뒤 · 쓰기 전) — 합칠 알람이 없을 때: 지난 저장에서 이미 합쳐 지웠으면(약속 기상이 있음) 합치기 없이 그대로 저장, 아니면 NOT_FOUND.
+    이 약속에 기상 알람이 안 생기면 합칠 곳이 없어 UNPROCESSABLE — 일정 없는 알람은 그대로 둠"""
+    if not link_wake:
+        if any(a["alarm_type"] == "WAKE" for a in existing):
+            return
+        raise AppError("NOT_FOUND", "합칠 기상 알람을 찾을 수 없어요. 화면을 다시 열어 확인해 주세요")
+    enabled = draft.enabled or {}
+    if enabled.get("WAKE") is False or not any(a["kind"] == "WAKE" for a in plan.chain):
+        raise AppError("UNPROCESSABLE", "이 일정에는 기상 알람이 없어 합칠 수 없어요", {"reason": "NO_WAKE"})
+
+
+def is_place_pending(row: dict[str, Any]) -> bool:
+    """장소 미확정 일정인지 — 장소 이름이 비고 좌표가 없음 (commit_place_pending이 만든 모양). 이동시간을 구할 길이 없어 알람 계산을 건너뜀"""
+    return (
+        js_trim(row.get("dest_name") or "") == ""
+        and row.get("dest_lat") is None
+        and row.get("dest_lng") is None
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -397,14 +557,24 @@ async def commit_standalone(
 
     # 일정이 없으니 중요도 점수도 늦잠 보정도 없음 → 중(NORMAL)이 자동 값 (작성자 판단 — 화면 입력이 정해지면 바뀔 수 있음). 고른 칸만 직접 값
     #   잠귀(profiles.wake_sensitivity)는 일정이 아니라 사람 기준이라 여기도 적용 — 깊음이면 자동 강 (헤드 확정 10/30, 학습 기초 b)
-    wake_sensitivity = wake_sensitivity_of((await load_profile(user_db, user_id)).get("wake_sensitivity"))
+    profile = await load_profile(user_db, user_id)
+    wake_sensitivity = wake_sensitivity_of(profile.get("wake_sensitivity"))
+    auto = auto_level("NORMAL", 0, wake_sensitivity)
+    voice_default = level_of_voice_tone(
+        profile.get("preferred_voice_tone")
+    )  # 설정의 기본 말소리 — 직접 안 골랐을 때만
     intensity = resolve_intensity(
         "NORMAL",
         0,
         resolve_overrides(
-            _first(alarm, "levels"), [existing] if existing else [], auto_level("NORMAL", 0, wake_sensitivity)
+            _first(alarm, "levels"),
+            [existing] if existing else [],
+            auto,
+            AXES_PICKER_ENABLED,
+            auto if voice_default is None else voice_default,
         ),
         wake_sensitivity,
+        voice_default,
     )
     fields = intensity["fields"]
     write = {
