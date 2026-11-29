@@ -5,7 +5,7 @@
   응답:  모두 { appointment_id, ring_packages, canceled_alarm_ids, warnings } + 동작별 칸 (app/shared/edit_run.py)
   오류:  VALIDATION_FAILED · NOT_FOUND · FORBIDDEN(공동 약속은 만든 사람만 — 만든 사람 칸이 빈 약속은 참여한 그룹원) · UNPROCESSABLE(출발 시각까지 지남 · 알람 순서 어긋남 · 기록 있는 일정 · 지난 공동 약속 · 공동 약속 반복 고치기) · ROUTE_UNAVAILABLE
 순서는 Edge와 같음: 토큰 확인(401) → 입력 검사(400) → 계산. 카카오 키는 없어도 됨(장소를 바꿀 때만 쓰고, 없으면 길찾기 없이 근사값으로 내려감).
-읽기 · 쓰기 모두 부른 사람의 RLS 클라이언트로 함 — service 클라이언트는 edit_run.py가 정한 곳에만.
+읽기는 부른 사람의 RLS 클라이언트로, 쓰기는 DB 함수 appointment_edit_apply 한 번(한 트랜잭션, 본 레포 마이그레이션 20261129230000) — service 클라이언트는 edit_run.py가 정한 곳에만.
 """
 
 import os
