@@ -107,8 +107,11 @@ class LlmCalls:
                     break
                 cursor, cursor_at = last, last_at
         except Exception as exc:  # noqa: BLE001 — 직전 집계를 계속 씀. 로그는 종류만
-            self._error = str(exc)[:60] or type(exc).__name__
-            log.warning("ai_calls 읽기 실패: %s", self._error)
+            # RuntimeError(우리가 만든 "HTTP 500" 등)만 글, 그 밖은 종류 이름 (예외 글에 값이 섞일 수 있음)
+            error = str(exc)[:60] if isinstance(exc, RuntimeError) else type(exc).__name__
+            if error != self._error:  # 같은 실패가 이어지면 한 번만 로그
+                log.warning("ai_calls 읽기 실패: %s", error)
+            self._error = error
             return
         kept = {k: c for k, c in rows.items() if c.at >= floor}
         if len(kept) > MAX_ROWS:

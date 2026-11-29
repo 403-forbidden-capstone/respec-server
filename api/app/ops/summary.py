@@ -105,14 +105,27 @@ def _since(samples: list, from_at: float) -> list:
     return [s for s in samples if s[0] >= from_at]
 
 
+def _capped(series: list, limit: int, from_at: float) -> bool:
+    """표본이 상한까지 찼고 가장 오래된 것도 창 안 → 창의 실제 수는 더 많음 (화면은 수 뒤에 +)"""
+    return limit > 0 and len(series) >= limit and series[0][0] >= from_at
+
+
 def _routes(now: float, registry: Registry) -> tuple[list[dict], dict]:
     by_path = registry.route_samples(now - 3600)
-    rows = []
-    for path in sorted(by_path, key=lambda p: (p == OTHER, p)):
-        rows.append({"path": path, **{w: _route_window(_since(by_path[path], now - s)) for w, s in WINDOWS}})
-    app = [x for path, xs in by_path.items() if path.startswith(APP_ROUTE_PREFIXES) for x in xs]
-    total = {w: _route_window(_since(app, now - s)) for w, s in WINDOWS}
-    return rows, total
+    app_paths = [p for p in by_path if p.startswith(APP_ROUTE_PREFIXES)]
+
+    def window(paths: list[str], seconds: int) -> dict[str, Any]:
+        from_at = now - seconds
+        return {
+            **_route_window([x for p in paths for x in _since(by_path[p], from_at)]),
+            "capped": any(_capped(by_path[p], registry.capacity, from_at) for p in paths),
+        }
+
+    rows = [
+        {"path": path, **{w: window([path], s) for w, s in WINDOWS}}
+        for path in sorted(by_path, key=lambda p: (p == OTHER, p))
+    ]
+    return rows, {w: window(app_paths, s) for w, s in WINDOWS}
 
 
 def _upstreams(now: float, exports: list[dict]) -> list[dict]:
@@ -122,7 +135,8 @@ def _upstreams(now: float, exports: list[dict]) -> list[dict]:
         names += [n for n in _dict(export.get("upstreams")) if n not in names]
     rows = []
     for name in names:
-        samples = [s for e in exports for s in _samples(_dict(e.get("upstreams")).get(name))]
+        series = [(_samples(_dict(e.get("upstreams")).get(name)), e.get("limit")) for e in exports]
+        samples = [s for rows_, _ in series for s in rows_]
         counts = {"calls": 0, "fail": 0, "limited": 0}
         for export in exports:
             day = _dict(_dict(_dict(export.get("daily")).get(today)).get(name))
@@ -133,7 +147,16 @@ def _upstreams(now: float, exports: list[dict]) -> list[dict]:
                 "name": name,
                 "today": counts,
                 "daily_limit": DAILY_LIMITS.get(name),
-                **{w: _upstream_window(_since(samples, now - s)) for w, s in WINDOWS},
+                **{
+                    w: {
+                        **_upstream_window(_since(samples, now - s)),
+                        "capped": any(
+                            isinstance(limit, int) and _capped(rows_, limit, now - s)
+                            for rows_, limit in series
+                        ),
+                    }
+                    for w, s in WINDOWS
+                },
             }
         )
     return rows
@@ -208,7 +231,10 @@ def _containers(own: dict, sched: dict, host: dict) -> list[dict]:
         if picked and picked["name"]:
             before = found.get(picked["name"], {})
             known = {k: v for k, v in picked.items() if v is not None}
-            found[picked["name"]] = {**before, **known, "source": "host"}
+            merged = {**before, **known, "source": "host"}
+            if merged.get("state") not in (None, "running"):
+                merged["used_bytes"] = None  # 멈춘 컨테이너의 옛 값을 지금 값처럼 보이지 않게
+            found[picked["name"]] = merged
     order = ("api", "scheduler", "prepare-ml")
     return sorted(
         found.values(), key=lambda c: (order.index(c["name"]) if c["name"] in order else 9, c["name"])
@@ -228,9 +254,10 @@ def build_summary(
     host, host_at = reports.get("host")
     sched = sched or {}
     host_fresh = host_at is not None and now - host_at <= STALE_SECONDS
+    sched_fresh = sched_at is not None and now - sched_at <= STALE_SECONDS
     fresh_host = (host or {}) if host_fresh else {}
 
-    exports = [registry.export(), _dict(sched.get("metrics"))]
+    exports = [registry.export(limit=None), _dict(sched.get("metrics"))]
     routes, routes_total = _routes(now, registry)
     db = _dict(sched.get("db"))
     jobs, switches = _jobs(now, db)
@@ -271,7 +298,7 @@ def build_summary(
         "predict": _predict(now, exports),
         "llm": sched.get("llm") if isinstance(sched.get("llm"), dict) else None,
         "capacity": {
-            "containers": _containers(own_capacity, sched, fresh_host),
+            "containers": _containers(own_capacity, sched if sched_fresh else {}, fresh_host),
             "disk": fresh_host.get("disk") or own_capacity.get("disk"),
             "memory": fresh_host.get("memory") or own_capacity.get("memory"),
             "load": fresh_host.get("load") or own_capacity.get("load"),

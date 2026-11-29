@@ -32,7 +32,7 @@ def is_failure(code: int) -> bool:
 
 class Registry:
     def __init__(self, *, capacity: int = 2048, clock: Callable[[], float] = time.time) -> None:
-        self._capacity = capacity
+        self.capacity = capacity
         self.clock = clock
         self.started_at = clock()
         self._routes: dict[str, Ring] = {}
@@ -46,7 +46,7 @@ class Registry:
             key = OTHER
         ring = group.get(key)
         if ring is None:
-            ring = group[key] = Ring(self._capacity)
+            ring = group[key] = Ring(self.capacity)
         return ring
 
     def _count(self, at: float, name: str, *, fail: bool, limited: bool = False) -> None:
@@ -84,13 +84,16 @@ class Registry:
         with self._lock:
             return {key: ring.samples(since) for key, ring in self._routes.items()}
 
-    def export(self) -> dict:
+    def export(self, limit: int | None = EXPORT_LIMIT) -> dict:
         """최근 1시간의 바깥 호출 · 예측 표본과 날짜별 수 — scheduler가 api로 보내고, api도 같은 모양으로 합침"""
         with self._lock:
             since = self.clock() - EXPORT_SECONDS
             return {
                 "started_at": self.started_at,
-                "upstreams": {k: r.samples(since, EXPORT_LIMIT) for k, r in self._upstreams.items()},
-                "predict": {k: r.samples(since, EXPORT_LIMIT) for k, r in self._predict.items()},
+                "limit": min(
+                    limit or self.capacity, self.capacity
+                ),  # 이름마다 이 수를 채웠으면 더 있었을 수 있음
+                "upstreams": {k: r.samples(since, limit) for k, r in self._upstreams.items()},
+                "predict": {k: r.samples(since, limit) for k, r in self._predict.items()},
                 "daily": {d: {k: dict(v) for k, v in names.items()} for d, names in self._daily.items()},
             }

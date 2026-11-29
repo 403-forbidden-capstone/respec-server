@@ -76,6 +76,8 @@ SQL 전문 · 확인 방법 · 이어받기 시간표 · 데모 전날 점검표
 | DB 하트비트 | `server_heartbeat.alive_at`(기존) | 1분 | `/health/deep` · 운영 화면 · pg_cron이 Edge로 이어받음 |
 | 바깥 | UptimeRobot(5분) · Actions `status`(09:23 KST · 버튼)가 `status/*.json` 커밋 | 5분 · 하루 | 메일 · Actions 실패 · `status/latest.json` |
 
+이 레포는 공개라 `status/`에는 서버가 답하는지(`/health` · `/health/deep`)와 세 겹이 사는지(참 · 거짓)만 적음. 지표 전문까지 남기려면 레포 Variable `OPS_STATUS_FULL=true` — 응답 시간 · 호출 수 · 용량이 누구에게나 보임.
+
 지표는 서버 메모리에만 있음(고정 크기라 안 늘어남) → 배포 · 재시작하면 응답 시간과 오늘 호출 수가 0부터. 카카오 수는 서버를 거친 것만(Edge도 같은 키를 씀).
 
 ## 4. 함수별 담당

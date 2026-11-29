@@ -99,6 +99,15 @@ def test_failure_keeps_previous_numbers():
     assert out["total"]["d14"]["calls"] == 1 and out["error"] == "HTTP 500"
 
 
+def test_other_errors_show_only_their_kind():
+    def boom(_since: str) -> list[dict]:
+        raise ValueError("text-that-may-hold-values")
+
+    llm = LlmCalls(boom)
+    llm.refresh(NOW)
+    assert llm.summary(NOW)["error"] == "ValueError"
+
+
 def test_bad_rows_are_skipped():
     table = Table([row(1, ago=timedelta(hours=1))], limit=1000)
     table.rows.append({"call_id": "x", "created_at": NOW.isoformat()})
