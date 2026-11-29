@@ -5,13 +5,14 @@
 - 판단하는 사람: 지형님. 부재 때를 위해 Supabase 대시보드에 들어갈 수 있는 팀원 전원이 이 문서를 열 수 있어야 함(7절 점검표에 포함).
 - SQL 실행 위치: [Supabase SQL 편집기](https://supabase.com/dashboard/project/gomrhctwjvttoqifxktt/sql/new). 여러 문장을 한 번에 실행하면 마지막 문장의 결과만 보임 — 결과를 문장마다 보려면 하나씩 실행.
 - 서버 명령 위치: PC 터미널(Git Bash)에서 `ssh -i ~/.ssh/respec-deploy-key deploy@3.38.123.6 <명령>`. 이 계정은 `deploy sha-…` · `rollback` · `status` 세 명령만 받음. 서버 안을 보는 명령(`docker ps` 등)은 관리 계정 `ubuntu`로(`ssh -i ~/.ssh/respec-server-key.pem ubuntu@3.38.123.6`). `3.38.123.6`은 서버의 탄력적 IP(DNS `api.respecalarm.com`이 가리키는 주소) — 서버를 새로 세우면 바뀌므로 그때 이 문서의 주소도 바꿈. 도메인으로도 접속되지만 처음 접속할 때 호스트 지문 확인 질문이 나오고, 지형님 PC에는 IP로 등록돼 있음.
-- SQL 원본: 본 레포 `supabase/ops/server-switch-rollback.sql` · `server-switch-reapply.sql`(2절), 표 정의는 마이그레이션 `20261114100000_server_switch.sql`(1절). 기준 커밋 `b140f701`. 원본이 바뀌면 이 문서도 같이 바꿈.
+- SQL 원본: 본 레포 `supabase/ops/server-switch-rollback.sql` · `server-switch-reapply.sql`(2절), 표 정의는 마이그레이션 `20261114100000_server_switch.sql`(1절), 자동 넘김은 `20261129120000_server_auto_failover.sql`(0-1절). 기준 커밋 `1e6e879f`. 원본이 바뀌면 이 문서도 같이 바꿈.
 - 용어: **함수 줄** = 앱이 부르는 Edge 함수의 담당(`edge` · `canary` · `server`), **작업 줄** = pg_cron이 부르는 예약 작업의 담당(`edge` · `shadow` · `server`). `edge`로 되돌리는 것이 언제나 안전한 쪽.
 
 ## 0. 신호별로 갈 곳
 
 | 신호 | 할 일 | 절 |
 |---|---|---|
+| **데모 중에 서버가 이상함** | 전부 `edge`로 하고 원인은 나중에 | **0-1** |
 | 서버 5xx가 5분 동안 5% 넘음 · `/health/deep` 2번 연속 실패 · p95가 Edge의 2배로 30분 | 해당 함수 줄을 `edge`로 | 1 |
 | M1 적용 뒤 30분 안에 `net._http_response`에 wake-check · alarm-roll 200이 안 보임 | M1 원복 | 2 |
 | 배포 뒤 문제가 늦게 보임 | 이미지 되돌리기 | 3 |
@@ -23,11 +24,48 @@
 | Supabase 자체 장애 | 되돌려도 소용없음 → 기다림 | — |
 | 인증서 만료 임박 | `certbot renew` 확인 | 7 |
 
+## 0-1. 데모 중 서버가 이상하면 — Edge로 돌리기
+
+**서버에 아예 안 닿으면(EC2 · 컨테이너 · nginx · 인증서) 기다리면 몇 분 안에 자동** (#676): DB가 1분마다 서버 `/health`를 보고 최근 5번 중 3번 실패하면 앱의 함수를 Edge로 넘김(약 3 ~ 4분) → 앱은 1분 안에 따라옴(11/29 E4 전 빌드는 5분). 5번 연속 성공하면(약 5 ~ 6분) 자동으로 서버로 돌아감. 스케줄러만 멈추면 5분 작업이 Edge로 감(최악 약 10분). 자동 넘김은 표의 `mode`를 안 바꿈.
+
+**서버에는 닿는데 오류 · 느림 · 틀린 값이면 자동으로 안 넘어감**(`/health`만 봄) → [SQL 편집기](https://supabase.com/dashboard/project/gomrhctwjvttoqifxktt/sql/new)에서 아래. 기다리기 싫을 때도 같음.
+
+① 전부 `edge`로 — 결과 한 칸(**되돌리기 SQL**)을 **복사해 메모장에 붙여 둠**. ②에서 씀
+
+```sql
+with changed as (
+  update public.server_routes r set mode = 'edge' from public.server_routes b
+  where b.kind = r.kind and b.name = r.name and r.mode <> 'edge' and r.edge_fallback
+  returning r.kind, r.name, b.mode
+)
+select string_agg(format('update public.server_routes set mode = %L where kind = %L and name = %L;', mode, kind, name), E'\n' order by kind, name) as "되돌리기 SQL"
+from changed;
+```
+
+② 되돌리기 — ①을 썼으면 끝난 뒤 **꼭** 실행(자동으로 안 돌아옴). **①에서 복사한 SQL을 그대로 붙여 실행** → ①이 바꾼 줄만 원래 값(`server` · `shadow` · `canary`)으로 돌아감
+
+- ①의 칸이 비어 있으면(`NULL`) 이번에 바꾼 줄이 없는 것(이미 전부 `edge`) — ②를 하지 말고 누가 먼저 바꿨는지 확인
+- 복사해 둔 것이 없으면: 7절 1번의 데모 전날 캡처를 보고 줄마다 아래 모양으로 되돌림
+
+```sql
+update public.server_routes set mode = '<캡처의 값>' where kind = '<kind>' and name = '<name>' returning kind, name, mode;
+```
+
+③ 확인 — 앱이 받는 길. ① 뒤에는 `edge`, ② 뒤에는 원래 값(서버가 `down`으로 판정된 동안은 ② 뒤에도 `edge`). 앱에 닿기까지 최대 1분
+
+```sql
+select * from public.get_server_routes();
+```
+
+- SQL 편집기에는 로그인한 사용자가 없어서 `canary` 함수는 `edge`로 보임. 시연 계정 demo-me는 `alarm-suggest` · `alarm-commit` · `appointment-edit` · `alarm-roll`이 표와 상관없이 늘 Edge(마이그레이션 `20261123040000`). 앱이 부르는 길만이고, 예약 작업 `alarm-roll`은 작업 줄을 따름.
+- `edge_fallback = false`인 줄(서버에만 있는 함수)은 Edge에 같은 것이 없어 ① ②가 안 건드림.
+- 18:00 ~ 18:15 KST에 ①을 하면, 서버가 18:00 제안(`suggestion-generate`)을 못 만든 날은 18:15 안전망도 안 돌아 그날 제안이 빠짐(작업 줄이 `edge`면 안전망은 아무것도 안 함).
+
 ## 1. 표 값 되돌리기 (`server_routes`)
 
 앱은 함수 줄을, 서버 스케줄러와 pg_cron은 작업 줄을 읽음. 값만 바꾸는 운영 조작이고 마이그레이션이 아님. 열쇠는 `(kind, name)` — `alarm-roll`은 함수 줄과 작업 줄이 둘 다 있어서 `kind`를 꼭 같이 씀.
 
-반영 시점: 표는 SQL을 실행한 순간 바뀜. 앱은 표를 최대 5분 캐시(못 읽었으면 30초 뒤 다시)하므로 앱에서 보이는 데는 **최대 5분**. 읽기 함수(`place-search` 등)는 서버가 연속 3번 못 쓸 상태면 앱의 차단기가 5분 동안 서버를 건너뛰고 바로 Edge로 감(쓰기 함수는 건너뛰지 않음). 작업 줄은 다음 회차(5분 작업은 5분 안)부터.
+반영 시점: 표는 SQL을 실행한 순간 바뀜. 앱은 표를 최대 1분 캐시(못 읽었으면 30초 뒤 다시. 11/29 E4 전 빌드는 5분)하므로 앱에서 보이는 데는 **최대 1분**. 읽기 함수(`place-search` 등)는 서버가 연속 3번 못 쓸 상태면 앱의 차단기가 5분 동안 서버를 건너뛰고 바로 Edge로 감(쓰기 함수는 건너뛰지 않음). 작업 줄은 다음 회차(5분 작업은 5분 안)부터.
 
 **1-1. 지금 값 캡처** (바꾸기 전에 먼저, 화면 캡처 또는 복사)
 
@@ -47,10 +85,10 @@ where kind = 'function' and name = 'place-search'
 returning kind, name, mode;
 ```
 
-**1-3. 전부 `edge`로** (함수 · 작업 모두 `edge`를 허용함. 이미 `edge`인 줄은 안 건드림)
+**1-3. 전부 `edge`로** (이미 `edge`인 줄은 안 건드림. `edge_fallback = false`인 서버 전용 줄은 `edge`로 못 바꾸므로 빼야 함 — 안 빼면 전체가 실패)
 
 ```sql
-update public.server_routes set mode = 'edge' where mode <> 'edge' returning kind, name, mode;
+update public.server_routes set mode = 'edge' where mode <> 'edge' and edge_fallback returning kind, name, mode;
 ```
 
 **1-4. `canary` 다시 켜기** (지정한 계정만 서버로, 나머지는 Edge)
@@ -67,7 +105,7 @@ returning kind, name, mode;
 
 `<대상 user_id>`는 `public.profiles.user_id`(Supabase 대시보드 Authentication → Users의 User UID와 같음). `canary`는 함수 줄만 가능(작업 줄은 `shadow` · `server`).
 
-**1-5. 확인**: 1-1의 첫 SQL을 다시 실행 → 바꾼 줄의 `mode`와 `updated_at`이 방금 값. 앱 쪽은 최대 5분 뒤.
+**1-5. 확인**: 1-1의 첫 SQL을 다시 실행 → 바꾼 줄의 `mode`와 `updated_at`이 방금 값. 앱 쪽은 최대 1분 뒤.
 
 ## 2. M1 원복 · 다시 적용 (pg_cron 명령)
 
@@ -90,7 +128,7 @@ M1 마이그레이션이 pg_cron의 세 작업(wake-check · alarm-roll · sugge
 -- 안 지우는 것: 표 server_routes · server_route_users · server_heartbeat, 함수 get_server_routes · private.run_job (추가만 한 것이라 둬도 해롭지 않음)
 -- voice-auto-commit · friend-requests-expire · friend-records-purge는 M1이 안 건드렸으므로 여기서도 안 건드림
 -- 먼저: 서버 스케줄러가 돌고 있으면(server_routes 작업 줄이 shadow · server) 이 SQL 전에 아래 한 줄로 전부 edge로 — 안 하면 pg_cron이 Edge를 부르는 동안 서버도 같은 일을 함
---   update public.server_routes set mode = 'edge' where mode <> 'edge';
+--   update public.server_routes set mode = 'edge' where mode <> 'edge' and edge_fallback;   -- edge_fallback = false(서버에만 있는 함수)는 edge로 못 돌림 (20261129120000)
 -- 끝에 cron.job 목록을 보여 줌: 같은 jobname이 username 다르게 두 줄이면 교체가 아니라 추가된 것 (pg_cron은 jobname + username 쌍으로 찾음) → 알림
 -- 다시 적용: server-switch-reapply.sql
 
@@ -178,7 +216,8 @@ SQL 편집기: `select job_name, alive_at, last_success_at from public.server_he
 | suggestion-generate (매일 18:00 KST) | 18:00에 pg_cron이 Edge를 부름. 18:15 안전망은 아무것도 안 함 | 18:00 pg_cron은 건너뜀(서버가 같은 시각에 함). **18:15 안전망**이 "오늘(한국 날짜) 서버 성공 기록 없음"이면 Edge를 부름 |
 | 앱의 함수 호출(`place-search` 등) | `edge`면 Edge | `server`면 서버. 못 읽으면(표 읽기 실패) 전부 Edge. 읽기 함수는 서버가 연속 3번 못 쓸 상태면 5분간 Edge |
 
-- 앱이 표를 읽는 간격은 5분(실패 30초). 그래서 1절의 값을 바꿔도 앱은 최대 5분 뒤에 따라옴.
+- 앱이 표를 읽는 간격은 1분(실패 30초. 11/29 E4 전 빌드는 5분). 그래서 1절의 값을 바꿔도 앱은 최대 1분 뒤에 따라옴.
+- 위 표의 17분 · 20분은 자동 넘김(#676)이 꺼졌을 때의 값. 켜져 있고 스케줄러가 `down`으로 판정되면 5분 작업은 최악 약 10분(0-1절).
 - 서버 구현이 없는 작업이 `server`로 설정되면 스케줄러가 `shadow`로 낮추고 오류 로그를 남김(성공 기록 안 씀) → pg_cron이 계속 Edge를 부름. **지금(S3 머지 기준)은 wake-check의 `shadow`만 구현**이고 `server` 손잡이는 푸시 모듈 뒤에 채움 — 그 전까지는 `server`로 두어도 위 오른쪽 칸의 "서버가 함"은 일어나지 않고 Edge가 계속 함.
 - 시간이 필요한 시험은 이 표의 숫자를 기준으로 기다림(5분 작업은 20분, 제안은 18:15 이후).
 
@@ -224,5 +263,5 @@ select jobid, jobname, username, schedule, command, active from cron.job order b
 | 11 | 자동 업데이트의 자동 재시작 꺼짐 | ubuntu에서 `grep -rh '^Unattended-Upgrade::Automatic-Reboot "' /etc/apt/apt.conf.d/` | `Unattended-Upgrade::Automatic-Reboot "false";` 한 줄 |
 | 12 | 디스크 · 메모리 | ubuntu에서 `df -h /` · `free -m` | 디스크 80% 아래, swap 사용 100MB 이하 |
 | 13 | 감시 | UptimeRobot 대시보드 | 감시 전부 Up |
-| 14 | 되돌리기 SQL 접근 | Supabase 대시보드에 들어갈 수 있는 팀원 전원이 SQL 편집기와 이 문서의 1 · 2절을 열 수 있음 | 각자 로그인해 보고 확인 |
+| 14 | 되돌리기 SQL 접근 | Supabase 대시보드에 들어갈 수 있는 팀원 전원이 SQL 편집기와 이 문서의 0-1 · 1 · 2절을 열 수 있음 | 각자 로그인해 보고 확인 |
 | 15 | 배포 금지 기간 | 서버 레포 Variable `DEPLOY_ENABLED` | 데모 앞뒤 규칙은 실행 문서(`서버전환_실행_1112.md`) 기준 |
