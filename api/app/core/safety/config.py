@@ -85,6 +85,15 @@ LLM_DAILY_COST_USD = 1.0  # 한국 날짜 하루
 LLM_USER_DAILY_CALLS = 200  # 사용자 하루 논리 호출 수 (헤징 · 대체는 안 셈)
 LLM_MAX_USERS = 10_000
 
+# --- 프롬프트 판 (app/ai/prompt_store.py, 완결점 L4) ---
+PROMPT_FETCH = Policy(timeout=3.0, retries=1)  # 본 레포 파일 받기 (raw.githubusercontent.com)
+PROMPT_REFRESH_SECONDS = 30.0  # 표를 바꾼 뒤 서버가 이 시간 안에 다시 읽음
+PROMPT_RETRY_SECONDS = 10.0  # 표를 못 읽은 뒤 다시 시도하기까지
+PROMPT_FIRST_WAIT_SECONDS = 2.0  # 프로세스의 첫 읽기만 요청이 이만큼 기다림
+PROMPT_MAX_BYTES = 200_000
+PROMPT_HISTORY = 30  # /ops/summary에 보이는 바뀐 기록 수
+PROMPT_MAX_SECTIONS = 20  # 템플릿의 구간({{#…}} · {{^…}}) 수 상한 — 깊게 겹친 파일은 채우다 터짐
+
 # --- 계속 실패 (차단기) ---
 BREAKER_WINDOW_SECONDS = 60.0
 BREAKER_FAILURE_RATIO = 0.5

@@ -70,6 +70,7 @@ def create_app(
         try:
             yield
         finally:
+            await ai_setup.close(app.state.llm)
             shared_supabase.configure(None, None)
             await client.aclose()
 
