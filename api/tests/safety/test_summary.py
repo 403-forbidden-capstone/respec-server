@@ -52,7 +52,8 @@ def test_summary에_api의_차단기_동시_수_재시도가_나오고_좌표_�
     }
     (limit,) = body["api"]["limits"]
     assert limit["name"] == "kakao" and limit["limit"] == 4 and limit["queue"] == 20 and limit["active"] == 0
-    assert body["api"]["retries"] == {"kakao_search": 1}
+    # db 1 = 요약이 프롬프트 판 표를 읽다가 500을 한 번 더 해 본 것
+    assert body["api"]["retries"] == {"kakao_search": 1, "db": 1}
     assert body["api"]["fallbacks"] == {} and body["api"]["budget_exceeded"] == {}
     assert "비밀검색어" not in response.text and "37.123456" not in response.text
 
