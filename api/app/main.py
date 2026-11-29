@@ -13,6 +13,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from .ai import setup as ai_setup
 from .core import safety
 from .core.config import Settings
 from .core.errors import AppError, code_for_status, error_body
@@ -52,6 +53,7 @@ def create_app(
             ttl_seconds=settings.jwks_cache_ttl_seconds,
             min_refetch_seconds=settings.jwks_min_refetch_seconds,
         )
+        app.state.llm = ai_setup.create_gateway(settings, client)  # 서버 LLM 관문 (app/ai, 아직 라우트 없음)
         try:
             yield
         finally:
