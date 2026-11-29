@@ -13,12 +13,15 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from .ai import setup as ai_setup
 from .core import safety
 from .core.config import Settings
 from .core.errors import AppError, code_for_status, error_body
 from .core.http import EdgeCompatMiddleware, EdgeJSONResponse, error_response
 from .core.jwks import JwksCache
+from .core.safety import config as safety_config
 from .core.safety.middleware import BudgetMiddleware
+from .core.safety.rate import UserRateLimiter
 from .ops import web as ops_web
 from .routers import (
     account_delete,
@@ -63,6 +66,7 @@ def create_app(
             ttl_seconds=settings.jwks_cache_ttl_seconds,
             min_refetch_seconds=settings.jwks_min_refetch_seconds,
         )
+        app.state.llm = ai_setup.create_gateway(settings, client)  # 서버 LLM 관문 (app/ai, 아직 라우트 없음)
         try:
             yield
         finally:
@@ -81,6 +85,11 @@ def create_app(
         default_response_class=EdgeJSONResponse,
     )
     app.state.settings = settings
+    app.state.user_limiter = UserRateLimiter(
+        safety_config.USER_REQUESTS_PER_MINUTE,
+        safety_config.USER_LIMIT_MAX_USERS,
+        burst=safety_config.USER_REQUEST_BURST,
+    )
 
     @app.exception_handler(AppError)
     async def _app_error(_: Request, exc: AppError) -> EdgeJSONResponse:

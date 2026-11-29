@@ -5,6 +5,7 @@ Edge는 요청마다 Supabase Auth에 "이 토큰 누구야?"를 물었지만(au
 → 아래 중 하나라도 어긋나면 401 AUTH_REQUIRED
    헤더 없음 · 깨진 문자열 · 만료 · anon · service_role · HS256 위조("alg" 바꿔치기) · alg none · 모르는 kid · 다른 발급자 · 다른 대상
 → 공개 키 목록을 못 받고 캐시도 없을 때만 503 AUTH_UNAVAILABLE
+→ 확인된 사용자마다 분당 요청 제한(core/safety/rate.py, 2-14)을 넘으면 429 RATE_LIMITED + Retry-After
 
 알려진 한계: DB · Auth에 안 물으므로 탈퇴(삭제)한 계정의 토큰도 만료(기본 1시간)까지는 통과함.
   되돌릴 수 없는 쓰기(계정 삭제 등)는 해당 함수에서 Supabase Auth에 한 번 더 확인할 것 (설계 S4, 2차 이후).
@@ -27,6 +28,7 @@ _BEARER = re.compile(r"^Bearer\s+(.+)$", re.IGNORECASE)
 MSG_REQUIRED = "로그인이 필요해요"
 MSG_EXPIRED = "로그인이 만료됐어요. 다시 로그인해 주세요"
 MSG_UNAVAILABLE = "로그인 확인이 잠시 안 돼요. 잠시 뒤에 다시 해 주세요"
+MSG_RATE_LIMITED = "요청이 몰려 있어요. 잠시 후 다시 시도해 주세요"
 
 ALLOWED_ALGORITHMS = ["ES256"]
 
@@ -79,12 +81,25 @@ async def verify_token(token: str, settings: Settings, jwks: JwksCache) -> Authe
     return AuthedUser(user_id=claims["sub"], claims=claims)
 
 
+def limit_user(request: Request, user_id: str) -> None:
+    """사용자당 분당 한도 — 한 요청에서 토큰 확인을 두 번 해도 한 번만 셈. 틀린 토큰 · 서버 키 호출은 여기에 안 옴"""
+    limiter = getattr(request.app.state, "user_limiter", None)
+    if limiter is None or getattr(request.state, "user_counted", False):
+        return
+    request.state.user_counted = True
+    wait = limiter.take(user_id)
+    if wait is not None:
+        raise AppError("RATE_LIMITED", MSG_RATE_LIMITED, headers={"Retry-After": str(wait)})
+
+
 async def require_user(request: Request) -> AuthedUser:
     """FastAPI 의존성 — 라우터에 `user: CurrentUser`로 씀"""
     token = extract_bearer(request.headers.get("authorization"))
     if token is None:
         raise AppError("AUTH_REQUIRED", MSG_REQUIRED)
-    return await verify_token(token, request.app.state.settings, request.app.state.jwks)
+    user = await verify_token(token, request.app.state.settings, request.app.state.jwks)
+    limit_user(request, user.user_id)
+    return user
 
 
 CurrentUser = Annotated[AuthedUser, Depends(require_user)]

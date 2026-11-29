@@ -59,10 +59,11 @@ def no_outer_budget() -> Iterator[None]:
         _current.reset(token)
 
 
-def remaining() -> float | None:
-    """지금 요청의 남은 시간(초). 마감이 없거나 쓰기를 시작했으면 None"""
+def remaining(*, strict: bool = False) -> float | None:
+    """지금 요청의 남은 시간(초). 마감이 없거나 쓰기를 시작했으면 None.
+    strict=True는 쓰기와 상관없이 — 바깥을 기다리기만 하는 호출(LLM)이 씀: 중간에 끊어도 DB가 반쯤 바뀌지 않음"""
     budget = _current.get()
-    if budget is None or budget.wrote:
+    if budget is None or (budget.wrote and not strict):
         return None
     return budget.remaining()
 

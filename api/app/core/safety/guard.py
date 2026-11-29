@@ -40,8 +40,12 @@ def backoff_seconds(retry: int, rand: float) -> float:
     return low + (high - low) * rand
 
 
-def _attempt_timeout(name: str, per_call: float) -> float:
-    seconds = budget.timeout_for(per_call)
+Remaining = Callable[[], float | None]
+
+
+def _attempt_timeout(name: str, per_call: float, remaining: Remaining) -> float:
+    left = remaining()
+    seconds = per_call if left is None else min(per_call, left)
     if seconds < config.MIN_ATTEMPT_SECONDS and seconds < per_call:
         registry().count("budget_exceeded", name)
         raise BudgetExceeded(name)
@@ -98,9 +102,12 @@ async def call[T](
     timeout: float | None = None,
     retries: int | None = None,
     sleep: Sleep | None = None,
+    remaining: Remaining = budget.remaining,
+    min_attempt: float | None = None,
 ) -> T:
     """attempt는 받은 초를 그 호출의 httpx timeout으로도 넘길 것(_within 참고).
-    name = 지표 · 차단기 이름. attempt(남은 초)는 시도 하나. timeout · retries · sleep은 policy 값을 바꿀 때만"""
+    name = 지표 · 차단기 이름. attempt(남은 초)는 시도 하나. timeout · retries · sleep은 policy 값을 바꿀 때만.
+    remaining = 남은 시간을 주는 함수(기본 요청 마감), min_attempt = 다시 보내려면 남아 있어야 하는 시간"""
     per_call = policy.timeout if timeout is None else timeout
     max_retries = policy.retries if retries is None else retries
     breaker = registry().breaker(name) if policy.breaker else None
@@ -116,7 +123,7 @@ async def call[T](
 
     while True:
         try:
-            seconds = _attempt_timeout(name, per_call)
+            seconds = _attempt_timeout(name, per_call, remaining)
             permit = breaker.allow() if breaker is not None else None
             if breaker is not None and permit is None:
                 raise CircuitOpen(name)
@@ -125,7 +132,7 @@ async def call[T](
                     await limiter.acquire(seconds)
                 try:
                     if limiter is not None:
-                        seconds = _attempt_timeout(name, per_call)  # 줄에서 기다린 만큼 줄어듦
+                        seconds = _attempt_timeout(name, per_call, remaining)  # 줄에서 기다린 만큼 줄어듦
                     full = seconds >= per_call * config.BREAKER_FULL_TIMEOUT_RATIO
                     fault: Fault | None = None
                     try:
@@ -159,8 +166,9 @@ async def call[T](
         wait = backoff_seconds(done + 1, _random())
         if fault.retry_after is not None:
             wait = max(wait, fault.retry_after)
-        left = budget.remaining()
-        if left is not None and left < wait + config.MIN_ATTEMPT_SECONDS:
+        left = remaining()
+        needed = config.MIN_ATTEMPT_SECONDS if min_attempt is None else min_attempt
+        if left is not None and left < wait + needed:
             return give_up()
         done += 1
         registry().count("retries", name)
