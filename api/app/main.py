@@ -18,7 +18,20 @@ from .core.errors import AppError, code_for_status, error_body
 from .core.http import EdgeCompatMiddleware, EdgeJSONResponse, error_response
 from .core.jwks import JwksCache
 from .ops import web as ops_web
-from .routers import alarm_commit, alarm_roll, alarm_suggest, appointment_edit, health, me, places
+from .routers import (
+    account_delete,
+    alarm_commit,
+    alarm_events_device,
+    alarm_roll,
+    alarm_suggest,
+    appointment_edit,
+    briefing_device,
+    health,
+    me,
+    notify,
+    places,
+    suggestion_apply,
+)
 from .shared import supabase as shared_supabase
 
 
@@ -95,6 +108,11 @@ def create_app(
     app.include_router(alarm_commit.router)
     app.include_router(alarm_roll.router)
     app.include_router(appointment_edit.router)
+    app.include_router(account_delete.router)
+    app.include_router(briefing_device.router)
+    app.include_router(alarm_events_device.router)
+    app.include_router(notify.router)
+    app.include_router(suggestion_apply.router)
     ops_web.setup(app, settings)  # /ops/summary · /ops/ingest · 주소별 응답 시간 · 바깥 호출 재기 (app/ops)
     app.add_middleware(EdgeCompatMiddleware)  # 맨 바깥 (마지막에 더한 것이 가장 바깥)
     return app

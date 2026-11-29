@@ -218,7 +218,7 @@ SQL 편집기: `select job_name, alive_at, last_success_at from public.server_he
 
 - 앱이 표를 읽는 간격은 1분(실패 30초. 11/29 E4 전 빌드는 5분). 그래서 1절의 값을 바꿔도 앱은 최대 1분 뒤에 따라옴.
 - 위 표의 17분 · 20분은 자동 넘김(#676)이 꺼졌을 때의 값. 켜져 있고 스케줄러가 `down`으로 판정되면 5분 작업은 최악 약 10분(0-1절).
-- 서버 구현이 없는 작업이 `server`로 설정되면 스케줄러가 `shadow`로 낮추고 오류 로그를 남김(성공 기록 안 씀) → pg_cron이 계속 Edge를 부름. **지금(S3 머지 기준)은 wake-check의 `shadow`만 구현**이고 `server` 손잡이는 푸시 모듈 뒤에 채움 — 그 전까지는 `server`로 두어도 위 오른쪽 칸의 "서버가 함"은 일어나지 않고 Edge가 계속 함.
+- 서버 구현이 없는 작업이 `server`로 설정되면 스케줄러가 `shadow`로 낮추고 오류 로그를 남김(성공 기록 안 씀) → pg_cron이 계속 Edge를 부름. 지금은 세 작업 모두 `server` 구현이 있고, `shadow` 구현은 wake-check에만 있음(`api/app/jobs.py`).
 - 시간이 필요한 시험은 이 표의 숫자를 기준으로 기다림(5분 작업은 20분, 제안은 18:15 이후).
 
 ## 6. 확인 SQL
@@ -243,6 +243,22 @@ order by d.start_time desc limit 10;
 ```sql
 select jobid, jobname, username, schedule, command, active from cron.job order by jobname;
 ```
+
+### 6-1. wake-check를 `shadow` → `server`로 넘기기 전 확인
+
+| 확인 | 방법 · 넘겨도 되는 상태 |
+|---|---|
+| shadow 대조 | `api/README.md` "Edge와 대조하는 법"대로: 같은 정시의 서버 `checked=` = Edge 응답 `checked`(±1은 이유를 적음), 0이 아닌 정시가 하나 이상, `회차 놓침` · `shadow 실패` · `shadow 예외` 로그 없음. 로그: `sudo docker logs --since 24h respec-scheduler-1 2>&1 \| grep "job=wake-check"` |
+| 푸시 설정 | `sudo /usr/local/lib/respec/check-env.sh`의 `api.env`에서 `EXPO_ACCESS_TOKEN`: Edge 비밀값 목록(대시보드 Edge Functions → Secrets, 이름만)에 있으면 서버에도 있어야 함 |
+| 기록 · 푸시가 Edge와 같음 | shadow는 후보 수만 견줌. 기록 · 푸시는 계약 시험(`dev/contract` `wake` 그룹), 15분 뒤 푸시 영수증 확인은 단위 시험만 |
+
+넘기기(SQL 편집기, 되돌리기는 `'shadow'`):
+
+```sql
+update public.server_routes set mode = 'server' where kind = 'job' and name = 'wake-check';
+```
+
+넘긴 뒤 10분 안: 서버 로그에 `server job=wake-check boundary=…` 줄, `server_heartbeat`의 `last_success_at` 갱신, `net._http_response`에 wake-check 새 줄이 안 쌓임(pg_cron이 건너뜀).
 
 ## 7. 데모 전날 점검표
 

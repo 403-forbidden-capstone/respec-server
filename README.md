@@ -82,7 +82,7 @@ SQL 전문 · 확인 방법 · 이어받기 시간표 · 데모 전날 점검표
 
 ## 4. 함수별 담당
 
-Edge 함수 20개 중 8개를 서버로 옮김(모두 main 머지 · 배포됨). **현재 모드는 운영 `server_routes`를 읽기만 해서 확인한 값**(11/15 18:39 KST, `canary` 대상 계정 0명).
+Edge 함수 24개 중 13개의 서버판이 있음. **현재 모드는 운영 `server_routes`를 읽기만 해서 확인한 값**(11/15 18:39 KST, `canary` 대상 계정 0명). `(2-19)`를 단 다섯은 그 뒤에 옮긴 것이라 본 레포 마이그레이션 `20261129235500`이 적용되면 `edge`로 줄이 생김.
 
 | Edge 함수 | 서버 쪽 | 스위치 키 `(kind, name)` | 현재 모드 |
 |---|---|---|---|
@@ -92,19 +92,23 @@ Edge 함수 20개 중 8개를 서버로 옮김(모두 main 머지 · 배포됨).
 | `alarm-commit` (저장) | `POST /fn/alarm-commit` | `function · alarm-commit` | `edge` |
 | `alarm-roll` (앱이 부름) | `POST /fn/alarm-roll` | `function · alarm-roll` | `edge` |
 | `appointment-edit` (수정 · 삭제 · 복원 · 나가기) | `POST /fn/appointment-edit` | `function · appointment-edit` | `edge` |
+| `account-delete` (계정 삭제) | `POST /fn/account-delete` | `function · account-delete` | `edge` (2-19) |
+| `notify` (다른 사람 폰에 푸시) | `POST /fn/notify` | `function · notify` | `edge` (2-19) |
+| `suggestion-apply` (알람 조정 제안 적용) | `POST /fn/suggestion-apply` | `function · suggestion-apply` | `edge` (2-19) |
+| `briefing-device` (기기 키 발급 · 폐기) | `POST /fn/briefing-device` | `function · briefing-device` | `edge` (2-19) |
+| `alarm-events-device` (폰 네이티브의 기록 올리기, 기기 키) | `POST /fn/alarm-events-device` | `function · alarm-events-device` | `edge` (2-19) |
 | `alarm-roll` (5분마다 반복 회차) | scheduler | `job · alarm-roll` | `edge` |
 | `wake-check` (5분마다 기상 확인) | scheduler | `job · wake-check` | `edge` |
 | `suggestion-generate` (매일 18:00 KST 제안) | scheduler | `job · suggestion-generate` | `edge` |
 
-옮기지 않은 것(정할 일 0-8 대기 포함):
+`alarm-events-device` 줄은 `server`로 바꿔도 폰에 닿지 않음: 네이티브가 앱이 저장한 Edge 주소에서 끝부분만 바꿔 부름. 넘기려면 앱 · 네이티브 변경이 필요하고 네이티브 길에는 자동 넘김이 없음.
+
+옮기지 않은 것:
 
 | Edge 함수 | 상태 |
 |---|---|
-| `notify` | 안 옮김 확정(푸시는 따로 담당, 11/14) |
-| `account-delete` | 안 옮김 확정(계정은 Supabase 담당, 11/14) |
 | `alarm-suggest-ml-test` | 안 옮김(개발용) |
-| `suggestion-apply` | 목록 밖 — 정할 일, 스위치 줄 없음 |
-| `voice-session` · `voice-turn` · `voice-commit` · `voice-live-token` · `alarm-briefing` · `timetable-extract` · `briefing-device` · `alarm-briefing-device` | AI 8개, 0-8 대기(AI 담당) |
+| `voice-session` · `voice-turn` · `voice-commit` · `voice-live-token` · `routine-live-token` · `alarm-briefing` · `alarm-briefing-device` · `group-status-device` · `timetable-extract` · `weekly-summary` | AI를 쓰는 함수 10개 — AI 이전 몫(2-16) |
 
 DB 안 예약 작업(`voice-auto-commit` · `friend-requests-expire` · `friend-records-purge`)은 M1이 안 건드려 그대로. 코드 위치는 `api/app/routers/`(경로) · `api/app/jobs*.py`(예약 작업) · 시험은 `api/tests/` + `dev/contract/`.
 
