@@ -15,6 +15,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -45,6 +46,7 @@ DATA_TABLES = [
     "alarms",
     "appointment_participants",
     "appointments",
+    "briefing_devices",
     "conversation_sessions",
     "daily_journals",
     "daily_records",
@@ -148,7 +150,8 @@ def http(
     body: object | None = None,
     timeout: float = 60,
 ) -> tuple[int, Any, dict[str, str]]:
-    data = json.dumps(body).encode() if body is not None else None
+    # bytes면 그대로 보냄 (깨진 본문 시험), 그 밖은 JSON
+    data = body if isinstance(body, bytes) else json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method, headers=headers or {})
     if body is not None:
         req.add_header("Content-Type", "application/json")
@@ -239,10 +242,9 @@ def reset(extra_sql: str = "") -> None:
     sql("\n".join(parts))
 
 
-def dump() -> dict[str, list[dict[str, Any]]]:
+def dump(tables: list[str]) -> dict[str, list[dict[str, Any]]]:
     selects = ", ".join(
-        f"'{t}', (select coalesce(json_agg(row_to_json(x)), '[]'::json) from public.{t} x)"
-        for t in DUMP_TABLES
+        f"'{t}', (select coalesce(json_agg(row_to_json(x)), '[]'::json) from public.{t} x)" for t in tables
     )
     return sql_json(f"select json_build_object({selects});")
 
@@ -322,7 +324,12 @@ def _scrub(value: Any, fixed: set[str]) -> Any:
 
 
 def normalize(
-    status: int, body: Any, rows: dict[str, list[dict[str, Any]]], fixed: set[str], expo: Any = None
+    status: int,
+    body: Any,
+    rows: dict[str, list[dict[str, Any]]],
+    fixed: set[str],
+    expo: Any = None,
+    tables: list[str] | None = None,
 ) -> dict[str, Any]:
     """새로 생긴 uuid를 (표 순서 · 행 내용 순서 · 열 순서)로 번호 매겨 <새1>, <새2>…로 바꾼 결과를 돌려줌"""
     mapping: dict[str, str] = {}
@@ -335,7 +342,7 @@ def normalize(
                         mapping[u] = f"<새{len(mapping) + 1}>"
 
     ordered: dict[str, list[dict[str, Any]]] = {}
-    for table in DUMP_TABLES:
+    for table in tables or DUMP_TABLES:
         table_rows = rows.get(table, [])
         keyed = sorted(
             table_rows, key=lambda r: json.dumps(_scrub(r, fixed), sort_keys=True, ensure_ascii=False)
@@ -399,6 +406,15 @@ class Case:
     # 같은 상태에서 이어서 부를 호출들 (함수 이름, 부르는 사람, 요청). 앞 응답은 따로 비교하고 마지막 DB 덤프도 비교함
     then: list[tuple[str, str | None, object | None]] = field(default_factory=list)
     note: str = ""
+    headers: dict[str, str] | None = None  # 모든 호출에 더할 헤더 (기기 키 — user=None과 같이)
+    dump: tuple[str, ...] = ()  # DUMP_TABLES 말고 더 견줄 표
+    probes: dict[str, str] = field(
+        default_factory=dict
+    )  # 이름 → 한 값을 고르는 SQL (public 밖 확인, 결과도 견줌)
+    prepare: Callable[[Env], None] | None = None  # 쪽마다 시작 상태보다 먼저 (지워지는 계정을 다시 만듦)
+    clean: Callable[[dict[str, Any]], dict[str, Any]] | None = (
+        None  # 호출 때 만들어지는 값(키 · 지금 시각)을 모양으로
+    )
     # 원자성 경우: 양쪽이 같은 것만으로는 모자람 (둘 다 반만 써도 "같음") — 첫 호출이 500이고, 끝난 DB가 시작 상태 그대로이고, 첫 호출이 보낸 푸시가 없어야 함
     must_fail_unchanged: bool = False
 
@@ -408,13 +424,16 @@ def _unordered(rows: dict[str, list[dict[str, Any]]]) -> dict[str, list[str]]:
 
 
 def run_side(side: str, case: Case, env: Env, fixed: set[str]) -> dict[str, Any]:
+    if case.prepare:
+        case.prepare(env)
     reset(case.setup)
     expo_reset()
-    start = _unordered(dump()) if case.must_fail_unchanged else None
+    tables = [*DUMP_TABLES, *case.dump]
+    start = _unordered(dump(tables)) if case.must_fail_unchanged else None
     steps: list[tuple[int, Any, Any]] = []
 
     def step(fn: str, user: str | None, req: object | None, service: bool = False) -> None:
-        status, body = call(side, fn, user, req, env, service=service)
+        status, body = call(side, fn, user, req, env, service=service, headers=case.headers)
         steps.append((status, body, expo_view()))  # 호출마다 그 호출이 보낸 푸시를 따로 거둠
         expo_reset()
 
@@ -424,8 +443,8 @@ def run_side(side: str, case: Case, env: Env, fixed: set[str]) -> dict[str, Any]
             sql(str(req).format(**{k: v[0] for k, v in USERS.items()}))
             continue
         step(fn, user, req)
-    rows = dump()
-    result = normalize(steps[0][0], steps[0][1], rows, fixed, steps[0][2])
+    rows = dump(tables)
+    result = normalize(steps[0][0], steps[0][1], rows, fixed, steps[0][2], tables)
     if case.must_fail_unchanged:
         sent = (steps[0][2] or {}).get("messages")
         result["failed_unchanged"] = steps[0][0] == 500 and _unordered(rows) == start and not sent
@@ -433,7 +452,10 @@ def run_side(side: str, case: Case, env: Env, fixed: set[str]) -> dict[str, Any]
         result["then"] = [
             normalize(s, b, {t: [] for t in DUMP_TABLES}, fixed, e) | {"db": None} for s, b, e in steps[1:]
         ]
-    return result
+    if case.probes:
+        ids = {k: v[0] for k, v in USERS.items()}
+        result["probe"] = {name: sql(query.format(**ids)) for name, query in case.probes.items()}
+    return case.clean(result) if case.clean else result
 
 
 def compare(
