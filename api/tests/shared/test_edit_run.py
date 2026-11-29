@@ -1986,6 +1986,84 @@ async def test_619_약속_행_쓰기가_실패하면_아무_알람도_안_바뀜
         assert times(env.db, id_, A) == [t - mins(30) for t in a_before]
 
 
+class _FailedFinalUpdate:
+    """둘째(마지막) 약속 쓰기가 오류로 돌아오는 RLS 껍데기. committed=True면 DB에는 반영되고 응답만 잃은 모양(제한 시간)"""
+
+    def __init__(self, db, *, committed: bool) -> None:
+        self.db, self.committed, self.n = db, committed, 0
+
+    def from_(self, table: str):
+        query = self.db.from_(table)
+        if table != "appointments":
+            return query
+        update = query.update
+
+        def counted(patch):
+            self.n += 1
+            built = update(patch)
+            return (
+                _Lost(built if self.committed else built.in_("appointment_id", [])) if self.n == 2 else built
+            )
+
+        query.update = counted
+        return query
+
+    def rpc(self, name, args=None):
+        return self.db.rpc(name, args)
+
+
+class _Lost:
+    """만들던 쿼리를 끝까지 돌리되 결과는 시간 초과 오류"""
+
+    def __init__(self, query) -> None:
+        self.query = query
+
+    def __getattr__(self, name):
+        def call(*args, **kwargs):
+            self.query = getattr(self.query, name)(*args, **kwargs)
+            return self
+
+        return call
+
+    def __await__(self):
+        async def run():
+            await self.query
+            return Result(error={"code": "", "message": "ReadTimeout"})
+
+        return run().__await__()
+
+
+@async_test
+async def test_약속_행_쓰기의_응답만_잃으면_알람을_안_되돌리고_이어_감():
+    env, id_ = await group_case([A, B])
+    spy = push_spy()
+    ctx = ctx_for(env, A, kakao=fake_kakao().lookup, push=spy.push)  # 알림 토큰은 B에게 있음
+    a_before, b_before = times(env.db, id_, A), times(env.db, id_, B)
+    lost = replace(ctx, user_db=_FailedFinalUpdate(ctx.user_db, committed=True))
+    done = await update_appointment(lost, upd(id_, {"at": kst("2026-10-29T08:30")}, "this", True))
+    assert done["saved"]
+    assert hm(row(env.db, id_)["appointment_at"]) == "08:30"
+    assert times(env.db, id_, A) == [t - mins(30) for t in a_before]
+    assert times(env.db, id_, B) == [t - mins(30) for t in b_before]
+    assert len(spy.sent) == 1
+
+
+@async_test
+async def test_약속_행_쓰기가_오류이고_안_써졌으면_알람을_되돌림():
+    env, id_ = await group_case([A, B])
+    spy = push_spy()
+    ctx = ctx_for(env, B, kakao=fake_kakao().lookup, push=spy.push)
+    before = _state_of(env.db)
+    broken = replace(ctx, user_db=_FailedFinalUpdate(ctx.user_db, committed=False))
+    await expect_http(
+        lambda: update_appointment(broken, upd(id_, {"at": kst("2026-10-29T08:30")}, "this", True)),
+        "INTERNAL",
+    )
+    assert _state_of(env.db) == before
+    assert hm(row(env.db, id_)["appointment_at"]) == "09:00"
+    assert len(spy.sent) == 0
+
+
 @async_test
 async def test_619_두_그룹원이_동시에_고치면_늦게_쓴_쪽은_conflict():
     """먼저 고친 약속을 덮지 않고, 늦은 쪽이 쓴 알람은 되돌림"""

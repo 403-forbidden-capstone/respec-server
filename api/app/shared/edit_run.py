@@ -440,6 +440,25 @@ async def _update_row(
     raise AppError("NOT_FOUND", "일정을 찾을 수 없어요")
 
 
+async def _row_has(ctx: EditCtx, appointment_id: str, wanted: Mapping[str, Any]) -> bool:
+    """약속 행의 제목 · 시각 · 장소 · 중요도가 지금 wanted와 같은지. 못 읽으면 False"""
+    result = await (
+        ctx.user_db.from_("appointments")
+        .select("title, appointment_at, dest_name, dest_lat, dest_lng, importance")
+        .eq("appointment_id", appointment_id)
+        .maybe_single()
+    )
+    if result.error or not result.data:
+        return False
+    patch = {
+        "title": wanted["title"],
+        "at": parse_iso(wanted["appointment_at"]),
+        "destination": {"name": wanted["dest_name"], "lat": wanted["dest_lat"], "lng": wanted["dest_lng"]},
+        "importance": wanted["importance"],
+    }
+    return not apply_patch(result.data, patch)["any"]
+
+
 async def _assert_group_member(ctx: EditCtx, row: dict[str, Any]) -> None:
     """공동 약속을 고치거나 지우려면 지금 그 그룹에 참여 중이어야 함 (#619 — 그룹원 누구나, 나간 사람은 못 함). 나갔거나 내보내진 만든 사람은 만든 사람 경로로 약속이 아직 보이고 editor_verdict도 통과하는데,
     약속 행 쓰기는 RLS가 막으므로(is_group_member) 그 전에 service로 다른 참여자의 알람을 먼저 바꾸는 일이 없게 쓰기 전에 확인함 (9장 PR 리뷰)"""
@@ -1316,9 +1335,18 @@ async def update_appointment(ctx: EditCtx, req: EditRequest) -> EditResponse:
                 .not_("recurrence_rule", "is", None),
             )
             row_patch["recurrence_rule"] = None
-        await _update_row(
-            ctx, row["appointment_id"], row_patch, row.get("creator_id"), unchanged=row if group else None
-        )
+        try:
+            await _update_row(
+                ctx, row["appointment_id"], row_patch, row.get("creator_id"), unchanged=row if group else None
+            )
+        except AppError as exc:
+            # 서버만의 처리(본 레포 TS에는 없음): PostgREST 제한 시간(3초)에 걸려 응답만 잃은 쓰기는 약속 행이 이미 바뀌었을 수 있음 —
+            #   그때 알람을 되돌리면 약속과 알람이 어긋나고 다시 보내도 안 고쳐짐. 다시 읽어 새 값이면 저장된 것으로 보고 이어 감.
+            #   0행 거절(CONFLICT · NOT_FOUND)은 안 써진 것이라 그대로 되돌림. 다시 읽기도 실패하면 되돌림
+            lost = exc.code == "INTERNAL" and undos
+            if not (lost and await _row_has(ctx, row["appointment_id"], patched["next"])):
+                raise
+            log.warning("[appointment-edit] 약속 쓰기의 응답을 잃었지만 저장돼 있어 이어 감")
     except Exception:
         await _rollback(undos)
         raise
