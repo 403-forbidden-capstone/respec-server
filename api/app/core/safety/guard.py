@@ -12,6 +12,8 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+import httpx
+
 from . import budget, config
 from .breaker import Breaker, Permit
 from .config import Policy
@@ -24,6 +26,11 @@ Sleep = Callable[[float], Awaitable[None]]
 # 시험이 바꿔 끼움 (기다림 없애기)
 _sleep: Sleep = asyncio.sleep
 _random: Callable[[], float] = random.random
+
+
+def http_timeout(seconds: float) -> httpx.Timeout:
+    """공용 httpx 클라이언트의 호출에 넘길 시간 제한 — 연결 · 보내기 · 받기는 seconds, 풀 기다리기만 길게(config 참고)"""
+    return httpx.Timeout(seconds, pool=config.POOL_WAIT_SECONDS)
 
 
 def backoff_seconds(retry: int, rand: float) -> float:
@@ -51,6 +58,36 @@ def _settle(breaker: Breaker | None, permit: Permit | None, fault: Fault | None,
         breaker.record(permit, fault is None)
 
 
+_abandoned: set[asyncio.Task] = set()  # 시간이 지나 버려 둔 시도 (끝날 때까지 참조를 들고 있음)
+
+
+def _forget(task: asyncio.Task) -> None:
+    _abandoned.discard(task)
+    if not task.cancelled():
+        task.exception()  # 버린 시도의 실패는 이미 시간 초과로 처리함
+
+
+async def _within[T](coro: Awaitable[T], seconds: float) -> T:
+    """seconds 안에 답이 없으면 TimeoutError — 그때 시도를 **끊지 않고 버려 둠**.
+
+    시간 초과로 끊으면(asyncio.wait_for) 연결을 잡는 도중의 httpx 요청이 공용 연결 풀에 "연결 중" 자리를 영영 남기고,
+    쌓이면 DB · 카카오 · 로그인 확인이 전부 멈춰 재시작해야 풀림. 버린 요청은 자기 httpx 시간 제한(같은 값)으로 끝남.
+    부른 쪽이 취소하면(헤징에서 진 쪽 · 종료) 시도도 취소하고 끝난 것을 확인함
+    """
+    task = asyncio.ensure_future(coro)
+    try:
+        done, _ = await asyncio.wait({task}, timeout=seconds)
+    except BaseException:
+        task.cancel()
+        await asyncio.wait({task})
+        raise
+    if done:
+        return task.result()
+    _abandoned.add(task)
+    task.add_done_callback(_forget)
+    raise TimeoutError
+
+
 async def call[T](
     policy: Policy,
     name: str,
@@ -62,7 +99,8 @@ async def call[T](
     retries: int | None = None,
     sleep: Sleep | None = None,
 ) -> T:
-    """name = 지표 · 차단기 이름. attempt(남은 초)는 시도 하나. timeout · retries · sleep은 policy 값을 바꿀 때만"""
+    """attempt는 받은 초를 그 호출의 httpx timeout으로도 넘길 것(_within 참고).
+    name = 지표 · 차단기 이름. attempt(남은 초)는 시도 하나. timeout · retries · sleep은 policy 값을 바꿀 때만"""
     per_call = policy.timeout if timeout is None else timeout
     max_retries = policy.retries if retries is None else retries
     breaker = registry().breaker(name) if policy.breaker else None
@@ -91,7 +129,10 @@ async def call[T](
                     full = seconds >= per_call * config.BREAKER_FULL_TIMEOUT_RATIO
                     fault: Fault | None = None
                     try:
-                        result = await asyncio.wait_for(attempt(seconds), seconds)
+                        if policy.wall_clock:
+                            result = await _within(attempt(seconds), seconds)
+                        else:
+                            result = await attempt(seconds)
                     except Exception as exc:  # noqa: BLE001 — 어떤 실패든 종류를 가린 뒤 그대로 올림
                         fault = on_error(exc)
                         last_error, last_result = exc, None

@@ -206,11 +206,12 @@ async def request_ml_prediction(
     configured = config.get("timeoutMs")
     timeout_ms = max(100, min(5000, ML_TIMEOUT_DEFAULT_MS if configured is None else configured))
 
-    async def post(_seconds: float) -> httpx.Response:
+    async def post(seconds: float) -> httpx.Response:
         return await client.post(
             (url[:-1] if url.endswith("/") else url) + "/predict",
             headers={"Content-Type": "application/json", "x-api-key": token},
             content=json.dumps(request, ensure_ascii=False, separators=(",", ":")),
+            timeout=safety.http_timeout(seconds),
         )
 
     def read(response: httpx.Response) -> MlPrediction | None:

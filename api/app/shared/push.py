@@ -60,7 +60,9 @@ async def _default_sleep(ms: int) -> None:
 async def _default_fetch(
     url: str, *, method: str = "POST", headers: dict[str, str], body: str, timeout: float
 ) -> httpx.Response:
-    async with httpx.AsyncClient(timeout=timeout) as client:
+    # 연결은 따로 짧게 — 연결을 못 맺은 것은 보내지 않은 것이라 다시 보내도 두 번 가지 않음
+    limits = httpx.Timeout(timeout, connect=min(timeout, safety.config.PUSH_CONNECT_SECONDS))
+    async with httpx.AsyncClient(timeout=limits) as client:
         return await client.request(method, url, headers=headers, content=body.encode("utf-8"))
 
 
@@ -99,8 +101,8 @@ def _status_fault(reply: tuple[int, Any]) -> safety.Fault | None:
 
 
 def _error_fault(exc: BaseException) -> safety.Fault:
-    # 시간 초과 말고 던진 것은 모두 연결 실패로 봄 (TS: fetch가 던지면 네트워크 오류)
-    if isinstance(exc, TimeoutError | httpx.TimeoutException):
+    # 시간 초과 말고 던진 것은 모두 연결 실패로 봄 (TS: fetch가 던지면 네트워크 오류). 연결 단계의 시간 초과도 연결 실패
+    if isinstance(exc, TimeoutError | httpx.TimeoutException) and not isinstance(exc, httpx.ConnectTimeout):
         return safety.Fault(safety.Kind.TIMEOUT)
     return safety.Fault(safety.Kind.CONNECTION)
 

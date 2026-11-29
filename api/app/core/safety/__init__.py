@@ -7,7 +7,8 @@
   guard.py     위를 묶은 call() · 대체 훅 with_fallback() / note_fallback()
   registry.py  상태 · 세는 값 → /ops/summary의 safety
 
-부르는 법: `response = await safety.call(safety.config.KAKAO, "kakao_walk", lambda seconds: client.get(..., timeout=seconds))`
+부르는 법: `response = await safety.call(safety.config.KAKAO, "kakao_walk",
+              lambda seconds: client.get(..., timeout=safety.http_timeout(seconds)))`
 """
 
 from . import config
@@ -15,7 +16,7 @@ from .budget import mark_write, request_budget, timeout_for
 from .config import Policy
 from .errors import BudgetExceeded, CircuitOpen, Overloaded, SafetyError
 from .faults import Fault, Kind
-from .guard import call, call_sync, note_fallback, with_fallback
+from .guard import call, call_sync, http_timeout, note_fallback, with_fallback
 from .registry import registry, reset
 
 __all__ = [
@@ -29,6 +30,7 @@ __all__ = [
     "call",
     "call_sync",
     "config",
+    "http_timeout",
     "mark_write",
     "note_fallback",
     "registry",

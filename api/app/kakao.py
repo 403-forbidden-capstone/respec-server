@@ -43,6 +43,7 @@ CALL_NAMES = {
     CAR_URL: "kakao_car",
 }
 
+NOT_SENT_KINDS = ("CIRCUIT_OPEN", "OVERLOADED")  # 안전장치가 막아 카카오에 보내지 못함
 SUBWAY_CATEGORY = "SW8"  # 카카오 카테고리 그룹 코드: 지하철역
 SUBWAY_FIRST_SIZE = 5
 
@@ -63,7 +64,10 @@ async def _get_json(client: httpx.AsyncClient, url: str, params: dict[str, str],
             safety.config.KAKAO,
             CALL_NAMES[url],
             lambda seconds: client.get(
-                url, params=params, headers={"Authorization": f"KakaoAK {key}"}, timeout=seconds
+                url,
+                params=params,
+                headers={"Authorization": f"KakaoAK {key}"},
+                timeout=safety.http_timeout(seconds),
             ),
         )
     except safety.CircuitOpen:
@@ -221,6 +225,9 @@ async def kakao_travel_minutes(
         else:
             partial = True
     for leg in await asyncio.gather(*legs, return_exceptions=True):
+        if isinstance(leg, KakaoError) and leg.kind in NOT_SENT_KINDS:
+            # 보내지 못한 구간을 빼고 "길찾기 값"으로 내면 이동시간이 짧아짐 → 실패로 올려 대체 길(확인 필요)
+            raise leg
         if isinstance(leg, BaseException):
             partial = True
         else:

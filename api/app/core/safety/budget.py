@@ -49,6 +49,16 @@ def request_budget(
         _current.reset(token)
 
 
+@contextmanager
+def no_outer_budget() -> Iterator[None]:
+    """새 요청의 시작 — 앞 요청의 마감을 물려받지 않음 (같은 연결의 다음 요청 작업이 앞 요청의 context에서 만들어질 수 있음)"""
+    token = _current.set(None)
+    try:
+        yield
+    finally:
+        _current.reset(token)
+
+
 def remaining() -> float | None:
     """지금 요청의 남은 시간(초). 마감이 없거나 쓰기를 시작했으면 None"""
     budget = _current.get()

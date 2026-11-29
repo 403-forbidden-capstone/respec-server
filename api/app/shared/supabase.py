@@ -59,7 +59,7 @@ def _http() -> httpx.AsyncClient:
     if client is not None and _state["lazy"] and _state["loop"] is not running:
         client = None  # 만든 루프가 아님(닫혔거나 다른 루프) — 버리고 다시 만듦
     if client is None:
-        client = httpx.AsyncClient(timeout=get_settings().http_timeout_seconds)
+        client = httpx.AsyncClient(timeout=safety.http_timeout(get_settings().http_timeout_seconds))
         _state["client"] = client
         _state["lazy"] = True
         _state["loop"] = running
@@ -261,7 +261,9 @@ class Query:
         try:
             if read:
                 response = await safety.call(
-                    safety.config.DB_READ, "db", lambda seconds: self._send(content, timeout=seconds)
+                    safety.config.DB_READ,
+                    "db",
+                    lambda seconds: self._send(content, timeout=safety.http_timeout(seconds)),
                 )
             else:
                 # rpc는 읽기 함수여도 POST라 쓰기로 봄(보수적) — 이 요청의 뒤 호출에는 요청 마감을 적용하지 않음

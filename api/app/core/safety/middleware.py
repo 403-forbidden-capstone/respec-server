@@ -3,7 +3,7 @@
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from . import config
-from .budget import request_budget
+from .budget import no_outer_budget, request_budget
 
 PREFIX = "/fn/"
 
@@ -22,5 +22,5 @@ class BudgetMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        with request_budget(budget_seconds(scope["path"])):
+        with no_outer_budget(), request_budget(budget_seconds(scope["path"])):
             await self.app(scope, receive, send)

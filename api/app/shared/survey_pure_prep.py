@@ -77,8 +77,11 @@ async def request_v2(client: httpx.AsyncClient, endpoint: str, token: str, reque
         response = await safety.call(
             safety.config.PREDICT,
             "predict",
-            lambda _seconds: client.post(
-                endpoint.rstrip("/") + "/predict", json=request, headers={"x-api-key": token}
+            lambda seconds: client.post(
+                endpoint.rstrip("/") + "/predict",
+                json=request,
+                headers={"x-api-key": token},
+                timeout=safety.http_timeout(seconds),
             ),
         )
         if response.status_code != 200:

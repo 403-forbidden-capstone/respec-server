@@ -49,7 +49,9 @@ class Upstream:
         self.calls.append(request)
         step = self.script.pop(0) if len(self.script) > 1 else self.script[0]
         if step == "hang":
-            await asyncio.sleep(30)
+            # 진짜 httpx처럼 그 요청의 받기 시간 제한에서 끊김
+            await asyncio.sleep(request.extensions["timeout"]["read"])
+            raise httpx.ReadTimeout("timed out", request=request)
         if isinstance(step, BaseException):
             raise step
         return httpx.Response(step, json=self.body)
@@ -175,11 +177,12 @@ def test_db_쓰기와_rpc는_다시_안_함(write):
     assert result.error and len(upstream.calls) == 1
 
 
-def test_db_읽기가_느리면_3초_예산에서_끊고_error로(monkeypatch):
+def test_db_읽기가_느리면_시간_제한에서_끊고_error로(monkeypatch):
     tiny(monkeypatch, "DB_READ", timeout=0.05)
     upstream = Upstream(Signer("k1"), "hang")
     result = db_call(upstream, lambda db: db.from_("t").select("a"))
-    assert result.error["message"].startswith("TimeoutError") and len(upstream.calls) == 1
+    assert result.error["message"].startswith("ReadTimeout") and result.error["code"] == ""
+    assert len(upstream.calls) == 1
 
 
 def test_db_요청_마감이_다하면_읽기는_안_보내지만_쓰기를_시작한_뒤에는_보냄():

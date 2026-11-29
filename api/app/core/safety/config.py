@@ -16,19 +16,27 @@ class Policy:
     retries: int = 0  # 429 · 5xx · 연결 끊김만 다시 (시간 초과는 안 함)
     breaker: bool = False  # 계속 실패하면 잠시 안 부르고 바로 대체
     limit: str | None = None  # 동시 수 묶음 이름 (LIMITS)
+    # 시간이 지나면 이 모듈이 기다림을 끝냄(시도는 안 끊고 버려 둠). False = 시도가 넘겨받은 httpx timeout만으로 끝남
+    wall_clock: bool = True
 
 
 # --- 늦음 (호출마다 시간 제한) · 잠깐 오류 (재시도) ---
-KAKAO = Policy(timeout=4.0, retries=1, breaker=True, limit="kakao")
+# DB · 카카오는 요청이 많이 겹칠 수 있는 공용 연결 풀의 호출이라 wall_clock 끔 — 바깥에서 끊거나 버려 두고 다음을 보내면
+# httpcore가 "연결 중" 자리를 영영 남겨 풀이 막힘(공용 풀 = DB · 카카오 · 로그인 확인). 시간 제한은 httpx 동작마다
+KAKAO = Policy(timeout=4.0, retries=1, breaker=True, limit="kakao", wall_clock=False)
 # 예측은 재시도 없음 — 실패하면 바로 P80
 PREDICT = Policy(timeout=1.5, breaker=True, limit="predict")
 # DB(PostgREST) 읽기만 다시 함. 쓰기는 다시 하지 않고, 도중에 끊지도 않음(저장됐는데 실패로 답하는 일 방지)
-DB_READ = Policy(timeout=3.0, retries=1)
+DB_READ = Policy(timeout=3.0, retries=1, wall_clock=False)
 PUSH = Policy(timeout=5.0, retries=1)
+PUSH_CONNECT_SECONDS = 2.5  # 푸시의 연결 시간 제한 — 연결 실패는 다시 보냄(보내지 않았으니 두 번 안 감)
 
 # 기다림: 시도가 늘수록 두 배 + 흔들기. 첫 다시 = 0.5 ~ 1초 사이
 BACKOFF_BASE_SECONDS = 0.5
 BACKOFF_MAX_SECONDS = 1.0
+# httpx의 "연결 자리 기다리기" 시간 제한. 이 시간 초과가 나는 순간 httpcore가 "연결 중" 자리를 영영 남기는 경우가 있어
+# (공용 풀이 서서히 막힘) 평소 몰림에서는 안 나게 길게 둠. 연결 · 보내기 · 받기는 호출별 시간 제한 그대로
+POOL_WAIT_SECONDS = 30.0
 # 서버가 retry-after로 이보다 오래 기다리라고 하면 다시 하지 않음 (사용자가 기다리는 요청)
 RETRY_AFTER_MAX_SECONDS = 2.0
 # 남은 시간이 이보다 짧으면 호출을 시작하지 않음
