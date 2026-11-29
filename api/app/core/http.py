@@ -75,7 +75,9 @@ class EdgeJSONResponse(JSONResponse):
 
 
 def error_response(error: AppError) -> EdgeJSONResponse:
-    return EdgeJSONResponse(error_body(error.code, error.message, error.details), status_code=error.status)
+    return EdgeJSONResponse(
+        error_body(error.code, error.message, error.details), status_code=error.status, headers=error.headers
+    )
 
 
 def request_id_in(request: Request) -> str:

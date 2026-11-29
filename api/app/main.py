@@ -18,7 +18,9 @@ from .core.config import Settings
 from .core.errors import AppError, code_for_status, error_body
 from .core.http import EdgeCompatMiddleware, EdgeJSONResponse, error_response
 from .core.jwks import JwksCache
+from .core.safety import config as safety_config
 from .core.safety.middleware import BudgetMiddleware
+from .core.safety.rate import UserRateLimiter
 from .ops import web as ops_web
 from .routers import alarm_commit, alarm_roll, alarm_suggest, appointment_edit, health, me, places
 from .shared import supabase as shared_supabase
@@ -68,6 +70,9 @@ def create_app(
         default_response_class=EdgeJSONResponse,
     )
     app.state.settings = settings
+    app.state.user_limiter = UserRateLimiter(
+        safety_config.USER_REQUESTS_PER_MINUTE, safety_config.USER_LIMIT_MAX_USERS
+    )
 
     @app.exception_handler(AppError)
     async def _app_error(_: Request, exc: AppError) -> EdgeJSONResponse:

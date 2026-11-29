@@ -268,6 +268,7 @@ def build_summary(
     reports: ReportStore,
     own_capacity: dict,
     own_safety: dict | None = None,
+    user_limit: dict | None = None,
     now: float | None = None,
 ) -> dict[str, Any]:
     now = time.time() if now is None else now
@@ -322,6 +323,8 @@ def build_summary(
         "safety": {
             "api": _safety(own_safety),
             "scheduler": _safety(sched.get("safety")) if sched_fresh else None,
+            # 사용자당 분당 한도 — 한도 · 기억 중인 사용자 수 · 막은 요청 수 (사용자 id 없음)
+            "user_limit": _pick(user_limit, ("per_minute", "tracked", "limited")),
         },
         "capacity": {
             "containers": _containers(own_capacity, sched if sched_fresh else {}, fresh_host),
