@@ -33,8 +33,9 @@ UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 def test_error_codes_and_statuses_equal_edge_table():
     assert ERROR_STATUS == EDGE_ERROR_STATUS
     assert set(ALL_ERROR_STATUS) - set(EDGE_ERROR_STATUS) == {
-        "AUTH_UNAVAILABLE"
-    }  # 서버에만 있는 코드는 이것 하나
+        "AUTH_UNAVAILABLE",
+        "OVERLOADED",  # 동시 수 · 줄 상한 (core/safety)
+    }  # 서버에만 있는 코드는 이 둘
 
 
 def test_error_body_omits_details_key_when_absent():

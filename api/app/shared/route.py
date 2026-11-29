@@ -15,6 +15,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal, NotRequired, TypedDict
 
+from ..core import safety
 from ..kakao import KakaoError
 from .calc.travel import estimate_travel_minutes, median_same_route
 
@@ -80,6 +81,7 @@ async def resolve_auto_travel(args: dict[str, Any], deps: TravelDeps) -> AutoTra
         except Exception as e:  # 원본 catch (e): 어떤 오류든 다음 단계로
             kind = e.kind if isinstance(e, KakaoError) else "UNKNOWN"
             warnings.append({"code": "KAKAO_FAILED", "message": "길찾기를 못 불러왔어요", "detail": kind})
+            safety.note_fallback("route")  # 갈 곳: 내 실측 중앙값 · 직선 근사(직접 확인)
     else:
         warnings.append({"code": "KAKAO_NOT_CONFIGURED", "message": "길찾기 키가 아직 설정되지 않았어요"})
 

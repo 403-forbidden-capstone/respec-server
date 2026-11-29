@@ -79,4 +79,5 @@ python dev/contract/run.py --out dev/.stack/계약시험.json   # 경우별 요�
 
 - 장소를 안 정한 일정에 `alarm-suggest` · `alarm-commit`을 부르면 Edge · 서버 **둘 다 500**(`INTERNAL`) — 다른 점은 아니지만 본 레포 동작에 남은 문제. `sync/장소 미정 …(둘 다 500)` 두 경우가 지금 모습을 기록함
 - `토큰 없음(401)`: `verify_jwt = true`인 함수(alarm-suggest · alarm-commit · appointment-edit)는 Edge 게이트웨이가 본문(`{code: UNAUTHORIZED_NO_AUTH_HEADER, message, msg}`)을 만들고, 서버는 `{error: {code: AUTH_REQUIRED, message}}`. 상태는 둘 다 401이고 앱(`mobile/src/lib/edge.ts`)은 상태로 `AUTH_REQUIRED`를 골라 영향 없음. `account-delete` · `briefing-device` · `notify` · `suggestion-apply`도 같음(이 넷의 '토큰 없음'은 경우에 안 넣고 `api/tests/test_e6_routes.py`가 401을 봄).
+- 푸시(`notify` · wake-check · 약속 수정): 서버는 한 번 보내기의 시간 제한 5초 · 연결 2.5초이고 시간 초과는 다시 보내지 않음(`core/safety/config.py` `PUSH`). Edge와 다를 수 있으나 가짜 Expo가 바로 답하는 계약 시험에는 안 나타남
 - `account-delete` · `briefing-device`: 토큰 확인 중 Auth에 못 닿음 · 5xx · 오류 코드 없는 거절(서버 열쇠가 틀림)이면 서버는 `AUTH_UNAVAILABLE` 503, Edge는 401. 서버가 일부러 가른 것(401이면 앱이 '계정이 이미 지워졌을 수 있음'으로 읽음). 이 상황은 계약 시험으로 못 만들어 `api/tests/test_e6_routes.py`가 봄

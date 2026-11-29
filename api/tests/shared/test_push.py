@@ -171,8 +171,9 @@ def test_조용한_데이터_푸시_silent_문구_소리_채널_없이_data만_c
     }
 
 
-def test_expo가_응답을_안_주면_시간_제한에서_끊고_그_묶음을_실패로_셈_한_번_더_보내_본_뒤에도_안_오면_push_unavailable():
-    """Expo가 응답을 안 주면 시간 제한(timeoutMs)에서 끊고 그 묶음을 실패로 셈 — 한 번 더 보내 본 뒤에도 안 오면 PUSH_UNAVAILABLE"""
+def test_expo가_응답을_안_주면_시간_제한에서_끊고_다시_보내지_않고_push_unavailable():
+    """Expo가 응답을 안 주면 시간 제한(timeoutMs)에서 끊고 그 묶음을 실패로 셈. Edge와 다름: 시간 초과는 다시 안 보냄
+    (core/safety — Expo가 이미 받았을 수 있어 같은 알림이 두 번 갈 수 있음)"""
     import time
 
     timeouts: list[float] = []
@@ -188,8 +189,7 @@ def test_expo가_응답을_안_주면_시간_제한에서_끊고_그_묶음을_�
         )
     )
     assert time.monotonic() - started < 3  # 옵션이 쓰여 20ms 만에 끊김 (기본 10초였다면 20초 가까이)
-    assert len(timeouts) == 2  # 처음 + 다시 보내기 1번
-    assert timeouts == [0.02, 0.02]  # 시간 제한이 요청에 실림 (TS: signal이 AbortSignal)
+    assert timeouts == [0.02]  # 한 번만, 시간 제한이 요청에 실림 (TS: signal이 AbortSignal)
     assert [result["sent"], result["failed"], result["reason"]] == [0, 1, "PUSH_UNAVAILABLE"]
 
 

@@ -15,7 +15,9 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi.testclient import TestClient
 from jwt.algorithms import ECAlgorithm
 
+from app.core import safety
 from app.core.config import Settings
+from app.core.safety import guard as safety_guard
 from app.main import create_app
 from app.shared import server_settings
 
@@ -168,3 +170,16 @@ def client(make_client) -> TestClient:
 
 def bearer(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture(autouse=True)
+def _fresh_safety(monkeypatch):
+    """시험마다 차단기 · 동시 수 · 세는 값을 비우고, 다시 하기 전 기다림은 없앰 (기다림 길이는 tests/safety에서 따로 확인)"""
+    safety.reset()
+
+    async def no_wait(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(safety_guard, "_sleep", no_wait)
+    yield
+    safety.reset()

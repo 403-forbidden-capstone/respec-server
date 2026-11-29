@@ -3,6 +3,7 @@
 서버 전용 키(service_role 권한)로 부르므로 RLS를 건너뜀 → 이 파일은 아래 네 가지만 함:
   server_routes(kind = 'job') 읽기 / server_heartbeat의 alive_at · last_success_at 쓰기 / DB 함수 부르기(읽기 전용 함수만 씀)
 실패 로그에는 오류 종류만 남김 (주소 · 키 · 응답 본문은 안 찍음).
+안전장치(core/safety): 읽기(GET)만 429 · 5xx · 연결 끊김에 한 번 더. 쓰기는 다음 틱이 다시 함.
 """
 
 import logging
@@ -10,6 +11,7 @@ from datetime import datetime
 
 import httpx
 
+from .core import safety
 from .core.config import Settings
 from .core.supabase import rest_headers, rest_url
 
@@ -39,8 +41,11 @@ class Db:
         self._client.close()
 
     def _call(self, method: str, path: str, **kwargs) -> httpx.Response:
+        def send() -> httpx.Response:
+            return self._client.request(method, rest_url(self._base, path), **kwargs)
+
         try:
-            response = self._client.request(method, rest_url(self._base, path), **kwargs)
+            response = safety.call_sync(safety.config.DB_READ, "db", send) if method == "GET" else send()
             response.raise_for_status()
         except httpx.HTTPStatusError as exc:
             # 상태 번호는 남김 (401 = 키 문제 · 404 = 표 없음 · 5xx = Supabase 쪽을 가르는 데 필요). 주소 · 본문은 안 남김

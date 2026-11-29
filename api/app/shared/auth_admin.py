@@ -12,6 +12,7 @@ from typing import Any
 
 import httpx
 
+from ..core import safety
 from ..core.auth import MSG_EXPIRED, MSG_UNAVAILABLE
 from ..core.errors import AppError
 
@@ -75,7 +76,7 @@ class AuthAdmin:
                 f"{self._base}/admin/users/{user_id}",
                 headers={"apikey": self._service_key, "Authorization": f"Bearer {self._service_key}"},
                 json={"should_soft_delete": False},
-                timeout=DELETE_TIMEOUT_SECONDS,
+                timeout=safety.http_timeout(DELETE_TIMEOUT_SECONDS),
             )
         except httpx.HTTPError as exc:
             return AuthApiError(message=type(exc).__name__)

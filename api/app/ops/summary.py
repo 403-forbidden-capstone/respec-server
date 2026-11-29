@@ -241,12 +241,33 @@ def _containers(own: dict, sched: dict, host: dict) -> list[dict]:
     )
 
 
+SAFETY_ROWS = {
+    "breakers": ("name", "state", "calls", "fail", "opened", "rejected"),
+    "limits": ("name", "limit", "queue", "active", "waiting", "peak", "rejected"),
+}
+SAFETY_COUNTS = ("retries", "fallbacks", "budget_exceeded")
+
+
+def _safety(raw: Any) -> dict | None:
+    """안전장치 상태(core/safety/registry.py) — 아는 칸만, 합계 숫자와 호출 이름뿐"""
+    if not isinstance(raw, dict):
+        return None
+    out: dict[str, Any] = {
+        key: [r for r in (_pick(x, fields) for x in _list(raw.get(key))) if r]
+        for key, fields in SAFETY_ROWS.items()
+    }
+    for key in SAFETY_COUNTS:
+        out[key] = {str(name)[:40]: n for name, n in _dict(raw.get(key)).items() if isinstance(n, int)}
+    return out
+
+
 def build_summary(
     *,
     version: str,
     registry: Registry,
     reports: ReportStore,
     own_capacity: dict,
+    own_safety: dict | None = None,
     now: float | None = None,
 ) -> dict[str, Any]:
     now = time.time() if now is None else now
@@ -297,6 +318,11 @@ def build_summary(
         "upstreams": _upstreams(now, exports),
         "predict": _predict(now, exports),
         "llm": sched.get("llm") if isinstance(sched.get("llm"), dict) else None,
+        # 차단기 · 동시 수 · 다시 보낸 수 · 대체한 수 (프로세스가 시작한 뒤). scheduler 값은 보고가 끊기면 None
+        "safety": {
+            "api": _safety(own_safety),
+            "scheduler": _safety(sched.get("safety")) if sched_fresh else None,
+        },
         "capacity": {
             "containers": _containers(own_capacity, sched if sched_fresh else {}, fresh_host),
             "disk": fresh_host.get("disk") or own_capacity.get("disk"),
