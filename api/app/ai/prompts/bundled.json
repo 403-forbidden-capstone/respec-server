@@ -1,0 +1,34 @@
+{
+  "repo": "403-forbidden-capstone/respec-alarm-capstone",
+  "commit": "9b83edcd4aec8ed3253424aceddd03959f172588",
+  "points": {
+    "T1": {
+      "name": "T1.v1.7",
+      "sha256": "0379a9cf510f2947f2bbe3f9a02945d6d983d5d1264245ec111934d1305c0adf"
+    },
+    "T2F": {
+      "name": "T2F.v2-h",
+      "sha256": "9ab323c53d635ad2efcf403f1a5ccc2dc7b9504970abcbd21946327d6a43fe58"
+    },
+    "T2": {
+      "name": "T2.v3.4",
+      "sha256": "c25856b1469b3b34df667ff7d7f44671814df38c293c7f7d9a4b860270fea8dd"
+    },
+    "T3": {
+      "name": "T3.v1",
+      "sha256": "76b412d7ab5087593a6cd86b59b3bf22849ac4520120cd40e4230f4cf8b03be6"
+    },
+    "T4": {
+      "name": "T4.v1.1",
+      "sha256": "72afcf1736194aa20de25cdcc3a39e0ef1f388b4ff4a7bee23f46654c711a355"
+    },
+    "T5": {
+      "name": "T5.v3",
+      "sha256": "857a98b72d4cb2eecb2951e1db520fdb0ad08e298e4e77863d48fd7808f8d571"
+    },
+    "E4": {
+      "name": "ASSIST_E4.v1.1",
+      "sha256": "74e19f5016820b61c491d8ddcf0639d7dc1c061b298fbc8f8b24c8e436375a7a"
+    }
+  }
+}

@@ -46,6 +46,12 @@ class Settings(BaseSettings):
     pure_prep_survey_enabled: bool = False
     pure_prep_survey_allowed_user_id: str | None = None
 
+    # Gemini (서버 LLM 관문 app/ai). 키가 없으면 서버 AI 호출은 NOT_CONFIGURED — Edge AI는 따로 돎.
+    # 모델은 비우면 core/safety/config.py의 LLM_PRIMARY_MODEL · LLM_FALLBACK_MODEL (이름은 Edge의 GEMINI_TEXT_MODEL과 같음)
+    gemini_api_key: SecretStr | None = None
+    gemini_text_model: str | None = None
+    gemini_fallback_model: str | None = None
+
     jwt_audience: str = "authenticated"
     jwt_leeway_seconds: int = 10  # 서버 · Supabase 시계 어긋남 허용
 

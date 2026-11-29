@@ -261,6 +261,24 @@ def _safety(raw: Any) -> dict | None:
     return out
 
 
+def _llm_gateway(raw: Any) -> dict | None:
+    row = _pick(raw, ("configured", "primary", "fallback"))
+    if row is None:
+        return None
+    budget_keys = (
+        "day",
+        "cap_usd",
+        "spent_usd",
+        "reserved_usd",
+        "includes_db",
+        "user_daily_calls",
+        "users",
+        "blocked_cost",
+        "blocked_user",
+    )
+    return {**row, "budget": _pick(_dict(raw).get("budget"), budget_keys)}
+
+
 def build_summary(
     *,
     version: str,
@@ -269,6 +287,7 @@ def build_summary(
     own_capacity: dict,
     own_safety: dict | None = None,
     user_limit: dict | None = None,
+    llm_gateway: dict | None = None,
     now: float | None = None,
 ) -> dict[str, Any]:
     now = time.time() if now is None else now
@@ -319,6 +338,8 @@ def build_summary(
         "upstreams": _upstreams(now, exports),
         "predict": _predict(now, exports),
         "llm": sched.get("llm") if isinstance(sched.get("llm"), dict) else None,
+        # 서버 LLM 관문 — 설정 여부 · 모델 · 오늘 비용(상한 · 쓴 돈 · 막은 수). api 프로세스 것
+        "llm_gateway": _llm_gateway(llm_gateway),
         # 차단기 · 동시 수 · 다시 보낸 수 · 대체한 수 (프로세스가 시작한 뒤). scheduler 값은 보고가 끊기면 None
         "safety": {
             "api": _safety(own_safety),

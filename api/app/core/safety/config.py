@@ -30,6 +30,7 @@ PREDICT = Policy(timeout=1.5, breaker=True, limit="predict")
 DB_READ = Policy(timeout=3.0, retries=1, wall_clock=False)
 PUSH = Policy(timeout=5.0, retries=1)
 PUSH_CONNECT_SECONDS = 2.5  # 푸시의 연결 시간 제한 — 연결 실패는 다시 보냄(보내지 않았으니 두 번 안 감)
+LLM = Policy(timeout=8.0, retries=1, breaker=True, limit="llm")  # 차단기는 모델마다, 동시 수는 LLM 전체
 
 # 기다림: 시도가 늘수록 두 배 + 흔들기. 첫 다시 = 0.5 ~ 1초 사이
 BACKOFF_BASE_SECONDS = 0.5
@@ -46,6 +47,7 @@ BREAKER_FULL_TIMEOUT_RATIO = 0.75
 
 # --- 늦음 (요청 전체 마감, 초) --- 앱의 대기 시간(place 4 · suggest 20 · commit · edit 30)보다 조금 짧게.
 # None = 마감 없음(반복 회차는 앱이 안 기다려도 서버가 끝까지 함). 쓰기를 한 번이라도 시작한 요청에는 마감을 더 적용하지 않음
+# (LLM 호출만은 쓰기 뒤에도 마감을 지킴). LLM을 부르는 주소를 새로 만들면 여기에 넣을 것 — 기본 15초는 T2 · E4에 짧음
 REQUEST_BUDGETS: dict[str, float | None] = {
     "/fn/place-search": 4.0,
     "/fn/place-reverse": 4.0,
@@ -55,6 +57,33 @@ REQUEST_BUDGETS: dict[str, float | None] = {
     "/fn/alarm-roll": None,
 }
 TURN_SECONDS = 15.0  # 대화 한 턴. 위 표에 없는 /fn/* 의 기본값이기도 함
+
+# --- LLM (app/ai) --- 모델은 env GEMINI_TEXT_MODEL · GEMINI_FALLBACK_MODEL로 바꿀 수 있음 (비우면 아래)
+LLM_PRIMARY_MODEL = "gemini-3.5-flash-lite"  # Edge 기본과 같음
+LLM_FALLBACK_MODEL = "gemini-3.8-flash"  # 대체 모델 (헤징 · 실패 때)
+LLM_TURN_POINTS = ("T1", "T2F")  # 대화 한 턴(TURN_SECONDS) 안에서 답해야 하는 지점
+# 지점별 시도 하나의 시간 제한. 대화 지점은 설계 값 8초, 나머지(밤 정리 · 일기 · 추천)는 Edge 값 그대로(8초면 정상 답도 끊김:
+# T2 기준선 p50 7.0초 · p95 15초)
+LLM_POINT_TIMEOUTS: dict[str, float] = {
+    "T1": LLM.timeout,
+    "T2F": LLM.timeout,
+    "T2": 19.0,
+    "T3": 4.0,
+    "T4": 11.0,
+    "T5": 9.0,
+    "E4": 28.0,
+}
+# --- 꼬리 지연 (헤징) --- 이 시간 안에 답이 없으면 대체 모델로 하나 더 보내 먼저 온 답을 씀 (비용 상한 안에서만)
+LLM_HEDGE_AFTER_SECONDS = 4.0
+LLM_HEDGE_POINTS = ("T1", "T2F")  # 기다리는 사람이 있는 대화 지점만 (T2는 평소에도 4초를 넘어 두 배가 됨)
+LLM_MIN_ATTEMPT_SECONDS = (
+    3.0  # 남은 시간이 이보다(지점 제한이 더 짧으면 그만큼보다) 짧으면 다시 · 대체를 안 보냄
+)
+
+# --- 비용 --- 넘으면 안 보내고 기록(ai_calls error_code RATE_LIMITED · flags quota:*)
+LLM_DAILY_COST_USD = 1.0  # 한국 날짜 하루
+LLM_USER_DAILY_CALLS = 200  # 사용자 하루 논리 호출 수 (헤징 · 대체는 안 셈)
+LLM_MAX_USERS = 10_000
 
 # --- 계속 실패 (차단기) ---
 BREAKER_WINDOW_SECONDS = 60.0

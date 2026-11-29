@@ -1,0 +1,450 @@
+"""LLM 관문 — 지점 하나 부르기 (본 레포 `llm.ts` callLlm · `prompts/index.ts` callPoint의 서버판 + core/safety)
+
+순서: 프롬프트(판) → 템플릿 채우기 → 비용 상한 · 사용자 횟수 → 보내기 → 답 해석(끝난 까닭 · JSON · 스키마 · 외국 글자) → ai_calls 한 줄
+안전장치(값은 core/safety/config.py):
+  · 시간 예산: 대화 지점(T1 · T2F)은 한 턴 15초 안(요청 마감이 더 짧으면 그만큼) — DB를 쓴 뒤에도 지킴. 시도마다 지점 시간 제한
+  · 다시 하기: 429 · 5xx · 연결 끊김만 한 번(retry-after 2초 넘으면 안 함). 시간 초과는 다시 안 하고 대체 모델로
+  · 헤징(대화 지점): 4초 안에 답이 없으면 대체 모델로 하나 더, 먼저 온 쓸 수 있는 답 — 남은 쪽은 취소. 비용 상한 · 동시 수에 자리가 있을 때만
+  · 대체: 처음 모델이 실패(시간 초과 · 429 · 5xx · 차단 · 이상한 답)하면 대체 모델 한 번 → 그래도 안 되면 정해진 안내 문구(FAIL_MESSAGES)
+    외국 글자가 섞인 답은 먼저 같은 모델로 한 번 다시(Edge와 같음, 마감이 있는 지점만)
+  · 차단기는 모델마다, 동시 수 8(줄 20)은 LLM 전체. 몰림이면 대체 모델도 안 보냄
+Edge와 다른 것: 시간 초과 다시 보내기(Edge T1 · T2 · T3 · T4 · E4)는 안 함 · 대체 모델 · 헤징 · 비용 상한이 있음 · cost_usd가 Gemini도 남음.
+"""
+
+import asyncio
+import json
+import logging
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field, replace
+from typing import Any
+
+from ..core import safety
+from ..core.read import js_trim
+from ..core.safety import budget, config
+from .cost import DailyLedger, cost_usd, estimate_usd
+from .llm_types import (
+    FAIL_MESSAGES,
+    AiCallRecord,
+    LlmClient,
+    LlmClientError,
+    LlmImage,
+    LlmRequest,
+    LlmResponse,
+    LlmResult,
+)
+from .points import POINTS
+from .prompts import Prompt, bundled_prompt
+from .render import render
+from .schema import api_limit_problems, api_schema_of, from_api_output, load_schema, validate
+from .stray import fix_stray
+
+log = logging.getLogger("respec.ai")
+
+STRAY_FLAG = "stray_script"
+STRAY_FIXED_FLAG = "stray_script_fixed"
+REASON_MAX = 300
+
+_CODE_OF_KIND = {
+    "rate_limit": "RATE_LIMITED",
+    "overloaded": "UPSTREAM",
+    "server": "UPSTREAM",
+    "connection": "UPSTREAM",
+    "unknown": "UPSTREAM",
+    "timeout": "TIMEOUT",
+    "auth": "AUTH",
+    "permission": "AUTH",
+    "billing": "AUTH",
+    "bad_request": "BAD_REQUEST",
+    "not_found": "BAD_REQUEST",
+    "too_large": "BAD_REQUEST",
+}
+# 대체 모델로 한 번 더 해 볼 만한 실패 — 우리 요청 · 설정 탓(BAD_REQUEST · AUTH) · 거절(REFUSED) · 몰림(OVERLOADED)은 안 함
+FALLBACK_CODES = frozenset(["TIMEOUT", "RATE_LIMITED", "UPSTREAM", "CIRCUIT_OPEN", "BAD_OUTPUT", "TRUNCATED"])
+
+PromptSource = Callable[[str], Awaitable[Prompt]]
+Recorder = Callable[..., Awaitable[Any]]  # recorder(record, user_id=, session_id=, io=)
+
+
+async def bundled_source(point: str) -> Prompt:
+    return bundled_prompt(point)
+
+
+@dataclass(frozen=True)
+class Models:
+    primary: str = config.LLM_PRIMARY_MODEL
+    fallback: str | None = config.LLM_FALLBACK_MODEL
+
+
+@dataclass
+class _Outcome:
+    ok: bool
+    model: str
+    code: str | None = None
+    reason: str = ""
+    data: Any = None
+    response: LlmResponse | None = None
+    request_id: str | None = None
+    flags: list[str] = field(default_factory=list)
+
+
+def _llm_fault(exc: BaseException) -> safety.Fault | None:
+    if isinstance(exc, TimeoutError):
+        return safety.Fault(safety.Kind.TIMEOUT)
+    if not isinstance(exc, LlmClientError):
+        return None
+    if exc.kind == "rate_limit":
+        return safety.Fault(safety.Kind.RATE_LIMITED, exc.retry_after)
+    if exc.kind in ("overloaded", "server"):
+        return safety.Fault(safety.Kind.SERVER, exc.retry_after)
+    if exc.kind == "connection":
+        return safety.Fault(safety.Kind.CONNECTION)
+    if exc.kind == "timeout":
+        return safety.Fault(safety.Kind.TIMEOUT)
+    return None  # 우리 요청 · 설정 문제는 다시 안 함, 차단기에도 안 셈
+
+
+def _interpret(point: str, request: LlmRequest, response: LlmResponse) -> _Outcome:
+    """llm.ts callOnce의 응답 해석"""
+    model = request.model
+
+    def fail(code: str, reason: str, flags: list[str] | None = None) -> _Outcome:
+        return _Outcome(
+            False, model, code, reason, response=response, request_id=response.request_id, flags=flags or []
+        )
+
+    stop = response.stop_reason
+    if stop == "refusal":
+        category = response.refusal_category
+        return fail("REFUSED", f"모델이 답을 거절함 (refusal{f' — {category}' if category else ''})")
+    text = response.text
+    if stop == "max_tokens":
+        return fail(
+            "TRUNCATED",
+            f"max_tokens {request.max_tokens}에 닿아 출력이 잘림"
+            if js_trim(text)
+            else f"max_tokens {request.max_tokens}를 생각에 다 써서 답이 없음",
+        )
+    if stop != "end_turn":
+        return fail("BAD_OUTPUT", f"예상 못 한 stop_reason: {stop}")
+    if not js_trim(text):
+        return fail("BAD_OUTPUT", "빈 답 — JSON 없음")
+
+    def reject(_constant: str) -> None:
+        raise ValueError("JSON이 아닌 상수")  # NaN · Infinity — JS JSON.parse는 거절함
+
+    try:
+        parsed = json.loads(text, parse_constant=reject)
+    except (ValueError, RecursionError):
+        return fail("BAD_OUTPUT", "JSON 파싱 실패 (모델 출력이 JSON이 아님)")
+    schema_id = POINTS[point].schema
+    data = from_api_output(schema_id, parsed)
+    errors = validate(load_schema(schema_id), data)
+    if errors:
+        more = f" 외 {len(errors) - 5}건" if len(errors) > 5 else ""
+        return fail("BAD_OUTPUT", f"스키마: {' / '.join(errors[:5])}{more}")
+    # 사진을 읽는 지점(한자 과목명 가능)은 원문이 글이 아니라 안 봄
+    fixed_count = 0
+    if not request.images:
+        data, left, fixed_count = fix_stray(data, request.user)
+        if left:
+            return fail("BAD_OUTPUT", f"입력에 없는 외국 글자가 섞임: {' '.join(left)}", [STRAY_FLAG])
+    return _Outcome(
+        True,
+        model,
+        data=data,
+        response=response,
+        request_id=response.request_id,
+        flags=[STRAY_FIXED_FLAG] if fixed_count else [],
+    )
+
+
+class _Run:
+    """논리 호출 하나 — 보낸 수 · 비용 · 기록 칸을 모음"""
+
+    def __init__(
+        self, gateway: "LlmGateway", point: str, request: LlmRequest, record: AiCallRecord, turn: bool
+    ) -> None:
+        self.gateway = gateway
+        self.point = point
+        self.request = request
+        self.record = record
+        self.turn = turn
+        self.timeout = config.LLM_POINT_TIMEOUTS[point]
+        self.min_attempt = min(self.timeout, config.LLM_MIN_ATTEMPT_SECONDS)
+        self.fallback_tried = False
+
+    def left(self) -> float | None:
+        # 요청 마감(대화 지점은 한 턴)을 DB를 쓴 뒤에도 지킴 — LLM을 기다리다 끊어도 DB가 반쯤 바뀌지 않음
+        return budget.remaining(strict=True)
+
+    def enough_time(self) -> bool:
+        left = self.left()
+        return left is None or left >= self.min_attempt
+
+    def flag(self, *flags: str) -> None:
+        for flag in flags:
+            if flag not in self.record.flags:
+                self.record.flags.append(flag)
+
+    def add_cost(self, cost: float) -> None:
+        self.record.cost_usd = (self.record.cost_usd or 0.0) + cost
+
+    def estimate(self, model: str) -> tuple[float, float]:
+        return estimate_usd(replace(self.request, model=model), self.gateway.ledger.today())
+
+    async def send(self, model: str, *, retries: int, reserved: float) -> _Outcome:
+        """모델 하나에 보내기(다시 하기 포함). reserved = 이 보내기를 위해 장부에 예약한 돈 — 끝나면 실제 값으로 바꿈"""
+        request = replace(self.request, model=model)
+        sent = 0
+        actual: float | None = None
+
+        async def attempt(seconds: float) -> LlmResponse:
+            nonlocal sent
+            sent += 1
+            self.record.attempts += 1
+            return await self.gateway.client.create(request, timeout=seconds)
+
+        try:
+            response = await safety.call(
+                config.LLM,
+                f"llm:{model}",
+                attempt,
+                classify=lambda _response: None,
+                on_error=_llm_fault,
+                timeout=self.timeout,
+                retries=retries,
+                remaining=self.left,
+                min_attempt=self.min_attempt,
+            )
+            actual = cost_usd(response.model or model, response.usage, self.gateway.ledger.today())
+            if actual is None:
+                actual = cost_usd(model, response.usage, self.gateway.ledger.today())
+            if actual is not None:
+                self.add_cost(actual)
+            return _interpret(self.point, request, response)
+        except safety.CircuitOpen:
+            return _Outcome(False, model, "CIRCUIT_OPEN", "차단기가 열려 있음")
+        except safety.Overloaded:
+            return _Outcome(False, model, "OVERLOADED", "동시 수 · 줄 상한")
+        except TimeoutError:
+            return _Outcome(
+                False, model, "TIMEOUT", f"응답이 {self.timeout:g}초(또는 남은 시간) 안에 오지 않음"
+            )
+        except LlmClientError as exc:
+            reason = f"{exc.kind}{f' {exc.status}' if exc.status else ''}: {exc}"
+            return _Outcome(
+                False, model, _CODE_OF_KIND.get(exc.kind, "UPSTREAM"), reason, request_id=exc.request_id
+            )
+        except Exception as exc:  # noqa: BLE001 — 클라이언트의 버그도 실패 값으로 (예외 글에 사용자 글이 섞일 수 있어 종류만)
+            return _Outcome(False, model, "UPSTREAM", type(exc).__name__)
+        finally:
+            if sent == 0:
+                self.gateway.ledger.settle(reserved, 0.0)
+            else:
+                # 보냈는데 답(사용량)이 없으면(시간 초과 · 헤징에서 진 쪽 취소) 입력 어림만큼 쓴 것으로
+                self.gateway.ledger.settle(
+                    reserved, actual if actual is not None else self.estimate(model)[1]
+                )
+
+    def reserve(self, model: str) -> float | None:
+        estimate = self.estimate(model)[0]
+        if self.gateway.ledger.reserve(estimate):
+            return estimate
+        self.flag("quota:cost_day")
+        return None
+
+    def fallback_model(self) -> str | None:
+        fallback = self.gateway.models.fallback
+        return fallback if fallback and fallback != self.request.model else None
+
+    def start_hedge(self) -> asyncio.Task | None:
+        fallback = self.fallback_model()
+        if fallback is None or not self.enough_time():
+            return None
+        registry = safety.registry()
+        if not registry.limiter(config.LLM.limit).has_room() or registry.breaker(f"llm:{fallback}").is_open():
+            return None
+        reserved = self.reserve(fallback)
+        if reserved is None:
+            return None
+        self.flag("hedge")
+        self.fallback_tried = True
+        return asyncio.create_task(self.send(fallback, retries=0, reserved=reserved))
+
+    async def first_round(self, reserved: float) -> tuple[_Outcome, bool]:
+        """처음 모델 + 필요하면 헤징 → (처음 쓸 수 있는 답 또는 처음 모델의 실패, 헤징이 이겼나)"""
+        primary = asyncio.create_task(
+            self.send(self.request.model, retries=config.LLM.retries, reserved=reserved)
+        )
+        tasks = [primary]
+        try:
+            if self.point in config.LLM_HEDGE_POINTS:
+                done, _ = await asyncio.wait({primary}, timeout=config.LLM_HEDGE_AFTER_SECONDS)
+                if not done:
+                    hedge = self.start_hedge()
+                    if hedge is not None:
+                        tasks.append(hedge)
+                        await asyncio.sleep(0)  # 시작한 뒤에야 취소 때 정산(finally)이 돎
+            pending = set(tasks)
+            while pending:
+                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                for task in sorted(done, key=tasks.index):  # 같이 끝나면 처음 모델 먼저
+                    outcome = task.result()
+                    if outcome.ok:
+                        return outcome, task is not primary
+            return primary.result(), False
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(
+                *tasks, return_exceptions=True
+            )  # 진 쪽 · 취소된 요청의 정산이 끝난 뒤 돌아감
+
+    async def run(self, reserved: float) -> _Outcome:
+        outcome, hedge_won = await self.first_round(reserved)
+        if hedge_won:
+            self.flag("hedge_win", "fallback")
+        if outcome.ok:
+            return outcome
+        # 다음 한 번: 외국 글자는 같은 모델로 다시 만들기(마감이 있는 지점), 그 밖의 일시 실패는 대체 모델
+        stray = STRAY_FLAG in outcome.flags
+        if stray:
+            self.flag(STRAY_FLAG)
+        if stray and self.turn and not self.fallback_tried:
+            next_model: str | None = outcome.model
+        elif outcome.code in FALLBACK_CODES and not self.fallback_tried:
+            next_model = self.fallback_model()
+        else:
+            next_model = None
+        if next_model is None or not self.enough_time():
+            return outcome
+        again = self.reserve(next_model)
+        if again is None:
+            return outcome
+        is_fallback = next_model != self.request.model
+        if is_fallback:
+            self.fallback_tried = True
+            safety.note_fallback("llm_model")
+        second = await self.send(next_model, retries=0, reserved=again)
+        if second.ok and is_fallback:
+            self.flag("fallback")
+        if STRAY_FLAG in second.flags:
+            self.flag(STRAY_FLAG)
+        return second
+
+
+class LlmGateway:
+    def __init__(
+        self,
+        client: LlmClient | None,
+        *,
+        models: Models | None = None,
+        ledger: DailyLedger | None = None,
+        prompts: PromptSource = bundled_source,
+        recorder: Recorder | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.client = client
+        self.models = models or Models()
+        self.ledger = ledger or DailyLedger()
+        self.prompts = prompts
+        self.recorder = recorder
+        self._clock = clock
+
+    async def call_point(
+        self,
+        point: str,
+        variables: dict[str, Any],
+        *,
+        user_id: str,
+        session_id: str | None = None,
+        images: tuple[LlmImage, ...] = (),
+        record_io: Callable[[LlmResult], Any] | None = None,
+    ) -> LlmResult:
+        """지점 하나. 실패는 던지지 않고 값으로(RenderError 같은 코드 버그만 던짐). ai_calls 한 줄은 recorder가 씀
+        (record_io를 주면 그 값이 io 칸)"""
+        prompt = await self.prompts(point)
+        spec = POINTS[point]
+        record = AiCallRecord(point, prompt.id, prompt.version, self.models.primary)
+        if self.client is None:
+            result = self._failed(record, "NOT_CONFIGURED", "GEMINI_API_KEY가 없어 호출하지 않음")
+        else:
+            user = render(prompt.user, variables).rstrip()
+            api = api_schema_of(spec.schema)
+            request = LlmRequest(
+                self.models.primary, spec.max_tokens, prompt.system, user, api.schema, spec.effort, images
+            )
+            problems = self._setup_problems(request, spec.cache_system)
+            if problems:
+                result = self._failed(record, "BAD_REQUEST", f"요청 설정 오류: {' / '.join(problems)}")
+            else:
+                result = await self._send(point, request, record, user_id)
+        if self.recorder is not None:
+            try:
+                await self.recorder(
+                    result.call,
+                    user_id=user_id,
+                    session_id=session_id,
+                    io=record_io(result) if record_io else None,
+                )
+            except Exception as exc:  # noqa: BLE001 — 기록 실패가 답을 버리지 않게
+                log.error("ai_calls 기록 실패 point=%s: %s", point, type(exc).__name__)
+        if not result.ok:
+            # 공급자 오류 원문은 앱에 안 보내고 로그에만 (프롬프트 · 키 · 사용자 글은 reason에 없음)
+            log.warning(
+                "[ai] %s %s request_id=%s attempts=%d",
+                point,
+                result.code,
+                result.call.request_id or "-",
+                result.call.attempts,
+            )
+        return result
+
+    @staticmethod
+    def _setup_problems(request: LlmRequest, cache_system: bool) -> list[str]:
+        out = []
+        if request.max_tokens < 1:
+            out.append(f"max_tokens는 1 이상 정수 ({request.max_tokens})")
+        if not js_trim(request.user):
+            out.append("user 글이 비어 있음")
+        if cache_system and not js_trim(request.system):
+            out.append("system 글이 비어 있음")
+        out.extend(f"{problem} (400)" for problem in api_limit_problems(request.schema))
+        return out
+
+    @staticmethod
+    def _failed(record: AiCallRecord, code: str, reason: str) -> LlmResult:
+        record.ok, record.error_code = False, code
+        safety.note_fallback("llm_guide")  # 정해진 안내 문구로
+        return LlmResult(False, record, code=code, message=FAIL_MESSAGES[code], reason=reason[:REASON_MAX])
+
+    async def _send(self, point: str, request: LlmRequest, record: AiCallRecord, user_id: str) -> LlmResult:
+        turn = point in config.LLM_TURN_POINTS
+        with safety.request_budget(config.TURN_SECONDS if turn else None):
+            run = _Run(self, point, request, record, turn)
+            reserved = run.estimate(request.model)[0]
+            blocked = await self.ledger.start(user_id, reserved)
+            if blocked is not None:
+                run.flag(f"quota:{blocked}")
+                return self._failed(record, "RATE_LIMITED", f"비용 · 횟수 상한({blocked})에 닿아 보내지 않음")
+            started = self._clock()
+            outcome = await run.run(reserved)
+        record.latency_ms = max(0, round((self._clock() - started) * 1000))
+        record.model = (outcome.response.model if outcome.response else None) or outcome.model
+        record.stop_reason = outcome.response.stop_reason if outcome.response else None
+        record.request_id = outcome.request_id
+        if outcome.response and outcome.response.usage:
+            usage = outcome.response.usage
+            record.input_tokens = usage.input_tokens
+            record.output_tokens = usage.output_tokens
+            record.cache_read_tokens = usage.cache_read_tokens
+            record.thinking_tokens = usage.thinking_tokens
+        if record.cost_usd is not None:
+            record.cost_usd = round(record.cost_usd, 9)
+        if outcome.ok:
+            run.flag(*outcome.flags)
+            record.ok = True
+            return LlmResult(True, record, data=outcome.data)
+        run.flag(*outcome.flags)
+        return self._failed(record, outcome.code or "UPSTREAM", outcome.reason)

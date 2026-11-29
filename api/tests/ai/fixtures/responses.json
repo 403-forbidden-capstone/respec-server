@@ -1,0 +1,316 @@
+{
+  "T1": {
+    "response": {
+      "model": "claude-haiku-5-5",
+      "stop_reason": "end_turn",
+      "content": [
+        {
+          "type": "thinking",
+          "thinking": "Since this is the first turn and it's bedtime, I should mention 2-3 facts from today's record, using the unconfirmed departure facts: departure at 11:15am, 11:31am, and 4:14pm, each tied to their respective sources.\n\nI want to keep the reply to about two short sentences, ending with a soft invitation for the user to correct anything that's wrong, without asking about the date ambiguity or any server-related question.",
+          "signature": "fixture-signature"
+        },
+        {
+          "type": "text",
+          "text": "{\"reply\":\"오늘 기록을 보면 출발이 오전 11시 15분, 오전 11시 31분, 오후 4시 14분으로 남아 있어요. 틀린 게 있으면 말해 주세요.\",\"acts\":[{\"type\":\"OTHER_Q\",\"ref\":null}],\"end\":false}"
+        }
+      ],
+      "usage": {
+        "input_tokens": 1480,
+        "output_tokens": 476,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 3282,
+        "output_tokens_details": {
+          "thinking_tokens": 402
+        }
+      },
+      "request_id": "req_fixture_T1"
+    },
+    "expect": {
+      "reply": "오늘 기록을 보면 출발이 오전 11시 15분, 오전 11시 31분, 오후 4시 14분으로 남아 있어요. 틀린 게 있으면 말해 주세요.",
+      "acts": [
+        {
+          "type": "OTHER_Q",
+          "ref": null
+        }
+      ],
+      "end": false
+    },
+    "api_mode": "union"
+  },
+  "T2F": {
+    "response": {
+      "model": "claude-haiku-5-5",
+      "stop_reason": "end_turn",
+      "content": [
+        {
+          "type": "thinking",
+          "thinking": "대화에서 서버가 바로 처리할 것만 뽑는다. 약속과 확인된 기록을 정리한다.",
+          "signature": "fixture-signature"
+        },
+        {
+          "type": "text",
+          "text": "{\"appointments\":[{\"ref\":\"a3\",\"title\":\"학원 조교 알바\",\"date\":\"2026-10-17\",\"time\":\"11:00\",\"place\":null,\"importance\":null,\"transport\":null,\"repeat\":null,\"save\":\"UNCONFIRMED\",\"unclear\":null}],\"alarm_changes\":[],\"fact_feedback\":[{\"fact_id\":\"f2\",\"status\":\"CORRECTED\",\"value_time\":\"08:55\",\"approx\":false},{\"fact_id\":\"f3\",\"status\":\"DENIED\",\"value_time\":null,\"approx\":false},{\"fact_id\":\"f4\",\"status\":\"CORRECTED\",\"value_time\":\"09:47\",\"approx\":false}],\"prep_adjustment\":null,\"safety_flag\":false}"
+        }
+      ],
+      "usage": {
+        "input_tokens": 1034,
+        "output_tokens": 263,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 5051,
+        "output_tokens_details": {
+          "thinking_tokens": 143
+        }
+      },
+      "request_id": "req_fixture_T2F"
+    },
+    "expect": {
+      "appointments": [
+        {
+          "ref": "a3",
+          "title": "학원 조교 알바",
+          "date": "2026-10-17",
+          "time": "11:00",
+          "place": null,
+          "importance": null,
+          "transport": null,
+          "repeat": null,
+          "save": "UNCONFIRMED",
+          "unclear": null
+        }
+      ],
+      "alarm_changes": [],
+      "fact_feedback": [
+        {
+          "fact_id": "f2",
+          "status": "CORRECTED",
+          "value_time": "08:55",
+          "approx": false
+        },
+        {
+          "fact_id": "f3",
+          "status": "DENIED",
+          "value_time": null,
+          "approx": false
+        },
+        {
+          "fact_id": "f4",
+          "status": "CORRECTED",
+          "value_time": "09:47",
+          "approx": false
+        }
+      ],
+      "prep_adjustment": null,
+      "safety_flag": false
+    },
+    "api_mode": "union"
+  },
+  "T2": {
+    "response": {
+      "model": "claude-haiku-5-5",
+      "stop_reason": "end_turn",
+      "content": [
+        {
+          "type": "text",
+          "text": "{\"schema_version\":\"2.0-lab.0\",\"appointments\":[],\"todos\":[{\"title\":\"머리 감기\",\"type\":\"TASK\",\"due_date\":\"\",\"appointment_ref\":\"a3\"}],\"importance_updates\":[],\"alarm_changes\":[],\"fact_feedback\":[{\"fact_id\":\"f1\",\"status\":\"CONFIRMED\",\"value_time\":\"\",\"approx\":false},{\"fact_id\":\"f2\",\"status\":\"CONFIRMED\",\"value_time\":\"\",\"approx\":false}],\"reason_tags\":[{\"tag\":\"PRESENTATION\",\"applies_to\":\"TOMORROW\",\"always\":false},{\"tag\":\"HAIR_WASH\",\"applies_to\":\"TOMORROW\",\"always\":false}],\"prep_adjustment\":{\"direction\":\"MORE\",\"minutes\":15},\"daily_record\":{\"sleep_time\":\"00:00\",\"sleep_satisfaction\":0,\"condition_note\":\"오늘 하루 괜찮았고 기분 좋았음\"},\"safety_flag\":false}"
+        }
+      ],
+      "usage": {
+        "input_tokens": 1085,
+        "output_tokens": 1080,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 7249,
+        "output_tokens_details": {
+          "thinking_tokens": 842
+        }
+      },
+      "request_id": "req_fixture_T2"
+    },
+    "expect": {
+      "schema_version": "2.0-lab.0",
+      "appointments": [],
+      "todos": [
+        {
+          "title": "머리 감기",
+          "type": "TASK",
+          "due_date": null,
+          "appointment_ref": "a3"
+        }
+      ],
+      "importance_updates": [],
+      "alarm_changes": [],
+      "fact_feedback": [
+        {
+          "fact_id": "f1",
+          "status": "CONFIRMED",
+          "value_time": null,
+          "approx": false
+        },
+        {
+          "fact_id": "f2",
+          "status": "CONFIRMED",
+          "value_time": null,
+          "approx": false
+        }
+      ],
+      "reason_tags": [
+        {
+          "tag": "PRESENTATION",
+          "applies_to": "TOMORROW",
+          "always": false
+        },
+        {
+          "tag": "HAIR_WASH",
+          "applies_to": "TOMORROW",
+          "always": false
+        }
+      ],
+      "prep_adjustment": {
+        "direction": "MORE",
+        "minutes": 15
+      },
+      "daily_record": {
+        "sleep_time": "00:00",
+        "sleep_satisfaction": null,
+        "condition_note": "오늘 하루 괜찮았고 기분 좋았음"
+      },
+      "safety_flag": false
+    },
+    "api_mode": "sentinel"
+  },
+  "T3": {
+    "response": {
+      "model": "claude-haiku-5-5",
+      "stop_reason": "end_turn",
+      "content": [
+        {
+          "type": "text",
+          "text": "{\"tags\":[\"OVERSLEPT\",\"TRAFFIC\"]}"
+        }
+      ],
+      "usage": {
+        "input_tokens": 59,
+        "output_tokens": 19,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 1504,
+        "output_tokens_details": {
+          "thinking_tokens": 0
+        }
+      },
+      "request_id": "req_fixture_T3"
+    },
+    "expect": {
+      "tags": [
+        "OVERSLEPT",
+        "TRAFFIC"
+      ]
+    },
+    "api_mode": "union"
+  },
+  "T4": {
+    "response": {
+      "model": "claude-haiku-5-5",
+      "stop_reason": "end_turn",
+      "content": [
+        {
+          "type": "text",
+          "text": "{\"diary\":\"어젯밤 23:44에 잠들었고 오늘 08:31에 일어났어요. 알람을 미루기 2번 했어요. 재무관리 일정 기준으로 09:20에 출발해서 10:34에 도착했어요. 이 일정은 10:30에 시작하고 장소는 경영관이며, 중요도는 중요, 이동은 대중교통 65분으로 기록되어 있고 매주 반복돼요. 오늘 할 일은 따로 없었어요.\"}"
+        }
+      ],
+      "usage": {
+        "input_tokens": 250,
+        "output_tokens": 163,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 883,
+        "output_tokens_details": {
+          "thinking_tokens": 0
+        }
+      },
+      "request_id": "req_fixture_T4"
+    },
+    "expect": {
+      "diary": "어젯밤 23:44에 잠들었고 오늘 08:31에 일어났어요. 알람을 미루기 2번 했어요. 재무관리 일정 기준으로 09:20에 출발해서 10:34에 도착했어요. 이 일정은 10:30에 시작하고 장소는 경영관이며, 중요도는 중요, 이동은 대중교통 65분으로 기록되어 있고 매주 반복돼요. 오늘 할 일은 따로 없었어요."
+    },
+    "api_mode": "union"
+  },
+  "T5": {
+    "response": {
+      "model": "claude-haiku-5-5",
+      "stop_reason": "end_turn",
+      "content": [
+        {
+          "type": "text",
+          "text": "{\"diary\":\"오늘은 알람을 여러 번 미뤄 수업에 지각했지만, 오후에는 팀플 발표를 잘 마치고 교수님께 칭찬도 받았다. 조금 피곤했지만 기분 좋은 하루였다.\"}"
+        }
+      ],
+      "usage": {
+        "input_tokens": 420,
+        "output_tokens": 60,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 700,
+        "output_tokens_details": {
+          "thinking_tokens": 0
+        }
+      },
+      "request_id": "req_fixture_T5"
+    },
+    "expect": {
+      "diary": "오늘은 알람을 여러 번 미뤄 수업에 지각했지만, 오후에는 팀플 발표를 잘 마치고 교수님께 칭찬도 받았다. 조금 피곤했지만 기분 좋은 하루였다."
+    },
+    "api_mode": "union"
+  },
+  "E4": {
+    "response": {
+      "model": "claude-haiku-5-5",
+      "stop_reason": "end_turn",
+      "content": [
+        {
+          "type": "text",
+          "text": "{\"morning_minutes\":63,\"wake_offset\":10,\"travel_extra\":0,\"patterns\":[{\"kind\":\"PREP_DRIFT\",\"weekday\":null,\"tag\":null,\"effect_minutes\":8,\"evidence_ids\":[\"r0930\",\"r1001\",\"r1002\"]},{\"kind\":\"WAKE_DELAY\",\"weekday\":null,\"tag\":null,\"effect_minutes\":10,\"evidence_ids\":[\"r0923\",\"r0925\",\"r0928\",\"r1001\",\"r1002\"]}],\"message\":\"최근 기록에서 기상 뒤 출발 준비가 점점 길어져서 9/30, 10/1, 10/2 기준으로 8분 더 일찍 알람을 맞췄어요. 알람이 울린 뒤 일어나기까지 평소 10분 정도 늦어지는 편이라 그만큼 앞당겨 두었어요.\"}"
+        }
+      ],
+      "usage": {
+        "input_tokens": 4223,
+        "output_tokens": 1627,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 4024,
+        "output_tokens_details": {
+          "thinking_tokens": 1403
+        }
+      },
+      "request_id": "req_fixture_E4"
+    },
+    "expect": {
+      "morning_minutes": 63,
+      "wake_offset": 10,
+      "travel_extra": 0,
+      "patterns": [
+        {
+          "kind": "PREP_DRIFT",
+          "weekday": null,
+          "tag": null,
+          "effect_minutes": 8,
+          "evidence_ids": [
+            "r0930",
+            "r1001",
+            "r1002"
+          ]
+        },
+        {
+          "kind": "WAKE_DELAY",
+          "weekday": null,
+          "tag": null,
+          "effect_minutes": 10,
+          "evidence_ids": [
+            "r0923",
+            "r0925",
+            "r0928",
+            "r1001",
+            "r1002"
+          ]
+        }
+      ],
+      "message": "최근 기록에서 기상 뒤 출발 준비가 점점 길어져서 9/30, 10/1, 10/2 기준으로 8분 더 일찍 알람을 맞췄어요. 알람이 울린 뒤 일어나기까지 평소 10분 정도 늦어지는 편이라 그만큼 앞당겨 두었어요."
+    },
+    "api_mode": "union"
+  }
+}

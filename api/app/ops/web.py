@@ -12,6 +12,7 @@ import time
 from fastapi import APIRouter, FastAPI, Request, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from ..ai import setup as ai_setup
 from ..core import safety
 from ..core.auth import require_user
 from ..core.config import Settings
@@ -95,6 +96,7 @@ async def ops_summary(request: Request) -> EdgeJSONResponse:
         own_capacity=capacity.snapshot(),
         own_safety=safety.registry().snapshot(),
         user_limit=state.user_limiter.snapshot() if getattr(state, "user_limiter", None) else None,
+        llm_gateway=ai_setup.snapshot(state.llm) if getattr(state, "llm", None) else None,
     )
     return EdgeJSONResponse(body, headers={"Cache-Control": "no-store"})
 

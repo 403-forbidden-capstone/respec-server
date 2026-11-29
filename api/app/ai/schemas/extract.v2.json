@@ -1,0 +1,935 @@
+{
+  "$id": "extract.v2",
+  "title": "Extract",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "string"
+    },
+    "appointments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "time": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "place": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "importance": {
+            "anyOf": [
+              {
+                "enum": [
+                  "LOW",
+                  "NORMAL",
+                  "HIGH"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "transport": {
+            "anyOf": [
+              {
+                "enum": [
+                  "WALK",
+                  "TRANSIT",
+                  "BUS",
+                  "SUBWAY",
+                  "CAR"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "repeat": {
+            "anyOf": [
+              {
+                "enum": [
+                  "NONE",
+                  "WEEKLY"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "save": {
+            "enum": [
+              "CONFIRMED",
+              "DECLINED",
+              "UNCONFIRMED"
+            ]
+          },
+          "unclear": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "ref",
+          "title",
+          "date",
+          "time",
+          "place",
+          "importance",
+          "transport",
+          "repeat",
+          "save",
+          "unclear"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "todos": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "TASK",
+              "ITEM"
+            ]
+          },
+          "due_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "appointment_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "appointment_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "title",
+          "type",
+          "due_date",
+          "appointment_ref",
+          "appointment_title"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "importance_updates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "appointment_ref": {
+            "type": "string"
+          },
+          "importance": {
+            "enum": [
+              "LOW",
+              "NORMAL",
+              "HIGH"
+            ]
+          },
+          "save": {
+            "enum": [
+              "CONFIRMED",
+              "DECLINED",
+              "UNCONFIRMED"
+            ]
+          }
+        },
+        "required": [
+          "appointment_ref",
+          "importance",
+          "save"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "alarm_changes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "string"
+          },
+          "appointment_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "type": {
+            "enum": [
+              "WAKE",
+              "PREPARE",
+              "DEPARTURE",
+              "ARRIVE"
+            ]
+          },
+          "date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "time": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "intensity": {
+            "anyOf": [
+              {
+                "enum": [
+                  "SOFT",
+                  "NORMAL",
+                  "STRONG"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "save": {
+            "enum": [
+              "CONFIRMED",
+              "DECLINED",
+              "UNCONFIRMED"
+            ]
+          }
+        },
+        "required": [
+          "target",
+          "appointment_ref",
+          "type",
+          "date",
+          "time",
+          "intensity",
+          "enabled",
+          "save"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "fact_feedback": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "fact_id": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "CONFIRMED",
+              "CORRECTED",
+              "DENIED",
+              "UNCLEAR"
+            ]
+          },
+          "value_time": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "approx": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "fact_id",
+          "status",
+          "value_time",
+          "approx"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "reason_tags": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "tag": {
+            "enum": [
+              "MORE_TASKS",
+              "OVERSLEPT",
+              "HAIR_WASH",
+              "TRAFFIC",
+              "UNEXPECTED",
+              "ESTIMATE_SHORT",
+              "ETC",
+              "MAKEUP",
+              "PRESENTATION"
+            ]
+          },
+          "applies_to": {
+            "enum": [
+              "TODAY",
+              "TOMORROW"
+            ]
+          },
+          "always": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "tag",
+          "applies_to",
+          "always"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "prep_adjustment": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "direction": {
+              "enum": [
+                "MORE",
+                "LESS",
+                "OK"
+              ]
+            },
+            "minutes": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 120
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "direction",
+            "minutes"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "daily_record": {
+      "type": "object",
+      "properties": {
+        "sleep_time": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sleep_satisfaction": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "condition_note": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 200
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "sleep_time",
+        "sleep_satisfaction",
+        "condition_note"
+      ],
+      "additionalProperties": false
+    },
+    "safety_flag": {
+      "type": "boolean"
+    },
+    "behavior": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "enum": [
+              "SLEEP",
+              "WAKE",
+              "ALARM_RING",
+              "SNOOZE",
+              "PREP_START",
+              "PREP_DURATION",
+              "PREP_OVER",
+              "DEPART",
+              "ARRIVE",
+              "LATE"
+            ]
+          },
+          "date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "time": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "minutes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 600
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "appointment_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "appointment_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "MORE_TASKS",
+                "OVERSLEPT",
+                "HAIR_WASH",
+                "TRAFFIC",
+                "UNEXPECTED",
+                "ESTIMATE_SHORT",
+                "ETC",
+                "MAKEUP",
+                "PRESENTATION"
+              ]
+            }
+          },
+          "source": {
+            "enum": [
+              "stated",
+              "confirmed",
+              "inferred"
+            ]
+          },
+          "uncertain": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "date",
+          "time",
+          "minutes",
+          "appointment_ref",
+          "appointment_title",
+          "reasons",
+          "source",
+          "uncertain"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "alarm_feedback": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "effect": {
+            "enum": [
+              "helpful",
+              "too_weak",
+              "too_strong",
+              "missed",
+              "annoying_sound",
+              "wrong_time"
+            ]
+          },
+          "alarm_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "WAKE",
+                  "PREPARE",
+                  "DEPARTURE",
+                  "ARRIVE"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "enum": [
+              "stated",
+              "confirmed",
+              "inferred"
+            ]
+          }
+        },
+        "required": [
+          "effect",
+          "alarm_type",
+          "date",
+          "note",
+          "source"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "day_review": {
+      "type": "object",
+      "properties": {
+        "events": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "time": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "important": {
+                "type": "boolean"
+              },
+              "source": {
+                "enum": [
+                  "stated",
+                  "confirmed",
+                  "inferred"
+                ]
+              }
+            },
+            "required": [
+              "text",
+              "time",
+              "important",
+              "source"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "memorable": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 200
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "events",
+        "memorable"
+      ],
+      "additionalProperties": false
+    },
+    "mood_condition": {
+      "type": "object",
+      "properties": {
+        "mood": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "good",
+              "calm",
+              "tired",
+              "stressed",
+              "anxious",
+              "sad",
+              "angry",
+              "mixed"
+            ]
+          }
+        },
+        "valence": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": -2,
+              "maximum": 2
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fatigue": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stress": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "causes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "source": {
+          "enum": [
+            "stated",
+            "confirmed",
+            "inferred"
+          ]
+        }
+      },
+      "required": [
+        "mood",
+        "valence",
+        "fatigue",
+        "stress",
+        "causes",
+        "source"
+      ],
+      "additionalProperties": false
+    },
+    "habit_signals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "habit": {
+            "enum": [
+              "late_bedtime",
+              "phone_in_bed",
+              "snooze_repeat",
+              "skip_breakfast",
+              "slow_prep",
+              "forgot_item",
+              "late_departure",
+              "irregular_wake",
+              "other"
+            ]
+          },
+          "note": {
+            "type": "string"
+          },
+          "date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recurring": {
+            "type": "boolean"
+          },
+          "source": {
+            "enum": [
+              "stated",
+              "confirmed",
+              "inferred"
+            ]
+          }
+        },
+        "required": [
+          "habit",
+          "note",
+          "date",
+          "recurring",
+          "source"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "goals_routine": {
+      "type": "object",
+      "properties": {
+        "goals": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "habit": {
+                "enum": [
+                  "late_bedtime",
+                  "phone_in_bed",
+                  "snooze_repeat",
+                  "skip_breakfast",
+                  "slow_prep",
+                  "forgot_item",
+                  "late_departure",
+                  "irregular_wake",
+                  "other"
+                ]
+              },
+              "goal_text": {
+                "type": "string"
+              },
+              "source": {
+                "enum": [
+                  "stated",
+                  "confirmed",
+                  "inferred"
+                ]
+              }
+            },
+            "required": [
+              "habit",
+              "goal_text",
+              "source"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "wanted_routine": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 200
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "goals",
+        "wanted_routine"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "schema_version",
+    "appointments",
+    "todos",
+    "importance_updates",
+    "alarm_changes",
+    "fact_feedback",
+    "reason_tags",
+    "prep_adjustment",
+    "daily_record",
+    "safety_flag",
+    "behavior",
+    "alarm_feedback",
+    "day_review",
+    "mood_condition",
+    "habit_signals",
+    "goals_routine"
+  ],
+  "additionalProperties": false
+}

@@ -153,6 +153,38 @@
 - 장애 흉내 시험: `tests/safety/`.
 - **사용자당 요청 제한**(완결점 2-14, `core/safety/rate.py`): 로그인 토큰의 사용자 id마다 몰아 쓰기 300(`USER_REQUEST_BURST`, 알람 상세 + · - 길게 누르기가 안 막히게) · 1분에 120개씩 다시 참(`USER_REQUESTS_PER_MINUTE`). 넘으면 429 `RATE_LIMITED` + `Retry-After`(초). 틀린 토큰은 안 세고(401), 서버 키 호출(반복 배치)은 제한 없음. 기억하는 사용자 10,000명 상한. `/ops/summary`의 `safety.user_limit`에 막은 수만. nginx의 IP당 제한은 그대로.
 
+## 서버 LLM 관문 (`app/ai/`, 완결점 L1 · L2)
+
+Edge `_shared/ai/llm.ts` · `prompts/index.ts` · `render.ts`의 서버판. **아직 어느 주소도 부르지 않음** — 앱의 AI는 Edge가 Gemini를 부르고, Edge 코드는 비상용으로 그대로 둠.
+
+부르는 법: `await request.app.state.llm.call_point("T1", 변수, user_id=…, session_id=…, record_io=…)` → `LlmResult`. 실패해도 던지지 않음(`ok` · `code` · 화면에 보여도 되는 `message`). 템플릿 변수가 틀린 코드 버그만 던짐.
+
+| 파일 | 하는 일 |
+|---|---|
+| `gateway.py` | 지점 하나 부르기: 프롬프트 → 비용 · 횟수 상한 → 보내기(다시 · 헤징 · 대체) → 답 검사 → `ai_calls` 한 줄 |
+| `points.py` | 지점별 프롬프트 이름 · 스키마 · 생각 강도 · 출력 상한 (T1 · T2F · T2 · T3 · T4 · T5 · E4) |
+| `prompts.py` · `render.py` · `schema.py` · `stray.py` | 프롬프트 md · 템플릿 · 구조화 출력 스키마 · 외국 글자 고치기 |
+| `gemini.py` · `llm_types.py` | Gemini REST 클라이언트(키는 머리글로만) · 요청 · 결과 · 기록 칸 |
+| `cost.py` · `records.py` · `setup.py` | 단가 · 하루 상한 장부 · `ai_calls` 쓰기 · 앱 시작 때 조립 |
+
+| 안전장치 (값은 `core/safety/config.py`) | 값 |
+|---|---|
+| 시간 제한 | 시도 하나: T1 · T2F 8초, T2 19 · T3 4 · T4 11 · T5 9 · E4 28초(Edge 값). T1 · T2F는 한 턴 15초 안 |
+| 다시 하기 | 429(`retry-after` 2초 이하) · 5xx · 연결 끊김만 같은 모델로 1번. 시간 초과는 안 함 |
+| 헤징 | T1 · T2F에서 4초 안에 답이 없으면 대체 모델로 하나 더, 먼저 온 답 (비용 · 동시 수에 자리가 있을 때만) |
+| 대체 | 시간 초과 · 429 · 5xx · 차단 · 이상한 답이면 대체 모델 1번 → 그래도 안 되면 정해진 안내 문구 |
+| 차단기 · 동시 수 | 모델마다 차단기, LLM 전체 동시 8 · 줄 20 |
+| 비용 | 한국 날짜 하루 $1 · 사용자 하루 200번. 넘으면 안 보내고 `ai_calls`에 `RATE_LIMITED` + `flags` `quota:*` |
+
+- env: `GEMINI_API_KEY`(없으면 호출 0번, `NOT_CONFIGURED`) · `GEMINI_TEXT_MODEL`(비우면 `gemini-3.5-flash-lite`) · `GEMINI_FALLBACK_MODEL`(비우면 `gemini-3.8-flash`). 셋 다 선택
+- `/ops/summary`의 `llm_gateway`: 설정 여부 · 모델 이름 · 오늘 비용 합계와 막은 수 (키 · 사용자 id 없음). 요청 수 · 재시도 · 차단기는 `safety`에 `llm:<모델>` 이름으로
+- 단가(`cost.py`)는 2026-11-29 공식 가격표 값. 모델 · 가격이 바뀌면 여기를 고침. 모르는 모델은 `cost_usd`를 비워 두고 상한 계산은 가장 비싼 단가로
+- 하루 비용은 메모리 + 처음 쓸 때 `ai_calls`의 오늘 `cost_usd` 합. 사용자 횟수는 메모리에만(배포하면 0부터)
+- **라우트를 만들 때**: `REQUEST_BUDGETS`에 그 주소의 마감을 넣을 것 — 안 넣으면 `/fn/*` 기본 15초가 T2(19초) · E4(28초)를 자름
+- Edge와 다른 것: 시간 초과 다시 보내기를 안 함 · 대체 모델 · 헤징 · 비용 상한 · Gemini 호출의 `cost_usd`가 남음 · 분당 · 하루 모델 한도표(`quota.ts`)는 안 옮김
+- 프롬프트 · 스키마 · 시험 기대값은 `node dev/gen_ai_assets.mjs --main-repo <본 레포 클론>`으로 만듦(손으로 안 고침). 본 레포가 바뀌면 다시 돌리고 `pytest tests/ai`
+- 시험은 가짜 클라이언트 · 가짜 네트워크만 씀 (Gemini 실호출 없음)
+
 ## 장소 함수 (`routers/places.py` · `kakao.py` · `kakao_parse.py` · `core/read.py`, S4 · 완결점 1-12)
 
 Edge `place-search` · `place-reverse`의 서버판 — 앱이 `callEdge()`로 표(`server_routes`)에 따라 주소만 바꿔 부름(본 레포 M2, 서버 설계 S3). 웹 비유: 같은 API를 Express에서 FastAPI로 옮기되 URL의 앞부분만 다르고(`/functions/v1/<이름>` → `/fn/<이름>`) 요청 · 응답 · 오류 JSON은 같음(다른 곳은 아래 "알려진 차이"만).
