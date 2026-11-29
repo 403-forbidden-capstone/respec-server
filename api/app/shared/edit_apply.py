@@ -5,18 +5,22 @@
 쓴 뒤 응답 · 폰 예약에 쓸 알람 행은 함수가 돌려준 값(DB 기본값 · 시각 모양 그대로)으로 만듦 — result()
 
 TS와 달라진 곳: 응답만 잃은 쓰기(PostgREST 제한 시간 3초 · 게이트웨이 오류)는 ResponseLost로 올려서 호출한 쪽이 DB를 다시 읽어 확인할 수 있게 하고,
-저장돼 있으면 recover()가 DB에서 알람 행을 읽어 result()를 쓸 수 있게 함 (Edge에는 없음).
+저장돼 있으면 recover()가 DB에서 알람 행을 읽어(못 읽으면 계산해 둔 값으로) result()를 쓸 수 있게 함 (Edge에는 없음).
 """
 
+import logging
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from ..core.errors import AppError
-from .db import db_fail, must
+from .db import db_fail
 from .plan import ALARM_COLUMNS
 from .supabase import Db
+
+log = logging.getLogger("respec.edit")
+_COLUMNS = [c.strip() for c in ALARM_COLUMNS.split(",")]
 
 # 새 알람 행에 DB가 채우는 값 (init_schema · alarm_roll) — 계산용 모습에만 씀
 INSERT_DEFAULTS: dict[str, Any] = {
@@ -54,6 +58,7 @@ class EditBatch:
             tuple[dict[str, Any], list[dict[str, Any]]]
         ] = []  # (p_participants 항목, existing)
         self._written: list[list[dict[str, Any]]] | None = None
+        self._expected: list[list[dict[str, Any]]] = []  # 항목마다 고치고 만든 알람의 계산한 모습
         self._new_id = new_id
 
     def __len__(self) -> int:
@@ -94,6 +99,9 @@ class EditBatch:
             ],
             *[a for a in before if a["alarm_id"] not in touched],
         ]
+        self._expected.append(
+            [{k: a.get(k) for k in _COLUMNS} for a in planned[: len(update) + len(write["alarm_inserts"])]]
+        )
         return PlannedWrite(planned=planned, result=lambda: self._result_of(index))
 
     async def apply(
@@ -131,20 +139,27 @@ class EditBatch:
             self._written = out["alarms"]
         return out["status"]
 
-    async def recover(self, service: Db) -> None:
-        """ResponseLost 뒤에 저장된 것을 확인했을 때 — 항목마다 고치고 만든 알람 행을 DB에서 읽어 result()를 쓸 수 있게 함"""
+    async def recover(self, service: Db) -> bool:
+        """ResponseLost 뒤에 약속 행이 새 값일 때 — 항목마다 고치고 만든 알람 행을 DB에서 읽어 result()를 쓸 수 있게 함.
+        False = 우리가 만든 알람이 DB에 없음(약속 행이 같아도 이 쓰기가 들어간 것이 아님).
+        알람을 다시 못 읽으면 계산해 둔 값으로 채우고 True — 여기서 실패하면 참여자 알림이 영영 안 감"""
         wanted = [
             [*[u["alarm_id"] for u in w["alarm_updates"]], *[i["alarm_id"] for i in w["alarm_inserts"]]]
             for w, _ in self._entries
         ]
         every = list(dict.fromkeys(x for ids in wanted for x in ids))
-        rows = (
-            must("alarms reread", await service.from_("alarms").select(ALARM_COLUMNS).in_("alarm_id", every))
-            if every
-            else []
-        )
-        by_id = {r["alarm_id"]: r for r in rows}
+        by_id: dict[str, dict[str, Any]] = {}
+        if every:
+            found = await service.from_("alarms").select(ALARM_COLUMNS).in_("alarm_id", every)
+            if found.error:
+                log.warning("[appointment-edit] 저장한 알람을 다시 읽지 못해 계산한 값으로 이어 감")
+                self._written = self._expected
+                return True
+            by_id = {r["alarm_id"]: r for r in found.data}
+        if any(i["alarm_id"] not in by_id for w, _ in self._entries for i in w["alarm_inserts"]):
+            return False
         self._written = [[by_id[x] for x in ids if x in by_id] for ids in wanted]
+        return True
 
     def _result_of(self, index: int) -> list[dict[str, Any]]:
         """index번째 항목까지 쓴 뒤의 알람: 그 항목이 고친 것 · 만든 것(함수가 돌려준 행) → 손대지 않은 것(앞 항목이 썼으면 그 값)"""

@@ -854,7 +854,7 @@ async def _sync_one(
         # 장소가 바뀌었는데 길찾기가 안 돼 근사값 · 내 이동 기록뿐이면 그 사람의 기존 알람을 그대로 두고 '이동 시간 확인 필요' 경고만 (9-17)
         chosen = made["plan"].travel.chosen
         source = chosen.source if chosen is not None else None
-        #   약속 시각도 바뀌었으면 지난번 이동 간격 그대로 알람을 같이 옮김 (X-APPT-03, 쓰기는 약속 행을 쓴 뒤)
+        #   약속 시각도 바뀌었으면 지난번 이동 간격 그대로 알람을 같이 옮김 (X-APPT-03, 약속 행과 한 번에 씀)
         if patched["changed"]["place"] and source in ("ESTIMATE", "CACHED"):
             return shifted() or {"userId": p["user_id"], "kind": "NOT_UPDATED", "warning": ROUTE_FAILED}
         mdiff = made["diff"]
@@ -1234,9 +1234,13 @@ async def update_appointment(ctx: EditCtx, req: EditRequest) -> EditResponse:
     except ResponseLost:
         # 서버만의 처리(본 레포 TS에는 없음): PostgREST 제한 시간(3초)에 걸려 답만 잃은 쓰기는 이미 저장됐을 수 있음. 그대로 오류로 올리면 다시 보낸 요청이
         #   "바뀐 것 없음"이 되어 공동 약속의 다른 참여자에게 알림이 영영 안 감 → 약속 행을 다시 읽어 새 값이면 저장된 것으로 보고 이어 감 (함수가 한 트랜잭션이라 약속 행이 바뀌었으면 알람도 다 써짐)
-        if not (group and len(batch) and await _row_has(ctx, row["appointment_id"], patched["next"])):
+        if not (
+            group
+            and len(batch)
+            and await _row_has(ctx, row["appointment_id"], patched["next"])
+            and await batch.recover(ctx.service)
+        ):
             raise
-        await batch.recover(ctx.service)
         log.warning("[appointment-edit] 약속 쓰기의 응답을 잃었지만 저장돼 있어 이어 감")
 
     after = main.result() if main is not None else alarms
@@ -1387,7 +1391,7 @@ async def delete_appointment(ctx: EditCtx, req: EditRequest) -> EditResponse:
 
     env = Env(ctx)
     at = _at(row["appointment_at"])
-    # 공동 약속은 안 지난 약속만 지움 (DB 정책 appointments_delete_creator · 고치기와 같은 하루 경계, X-APPT-01 · #619). 정책이 막으면 0행이라 오류 없이 성공처럼 보이므로 먼저 거절
+    # 공동 약속은 안 지난 약속만 지움 (DB 함수 appointment_edit_apply · 정책 appointments_delete_creator와 같은 하루 경계, X-APPT-01 · #619). 이유(PAST_APPOINTMENT)를 담아 쓰기 전에 거절
     if group and ms(at) < ms(_range(local_day_range(ctx.now, await env.tz()))[0]):
         raise AppError("UNPROCESSABLE", "지난 약속이에요", {"reason": "PAST_APPOINTMENT"})
     canceled: list[str] = []

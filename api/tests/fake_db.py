@@ -1117,6 +1117,7 @@ def _edit_apply(db: FakeDb, a: dict[str, Any]) -> dict[str, Any]:
                 db.from_("alarms")
                 .delete()
                 .in_("alarm_id", entry["alarm_removes"])
+                .eq("participant_id", pid)
                 .eq("user_id", owner)
                 ._run()
             )

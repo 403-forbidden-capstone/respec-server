@@ -399,11 +399,18 @@ class Case:
     # 같은 상태에서 이어서 부를 호출들 (함수 이름, 부르는 사람, 요청). 앞 응답은 따로 비교하고 마지막 DB 덤프도 비교함
     then: list[tuple[str, str | None, object | None]] = field(default_factory=list)
     note: str = ""
+    # 원자성 경우: 양쪽이 같은 것만으로는 모자람 (둘 다 반만 써도 "같음") — 첫 호출이 500이고, 끝난 DB가 시작 상태 그대로이고, 첫 호출이 보낸 푸시가 없어야 함
+    must_fail_unchanged: bool = False
+
+
+def _unordered(rows: dict[str, list[dict[str, Any]]]) -> dict[str, list[str]]:
+    return {t: sorted(json.dumps(r, sort_keys=True) for r in found) for t, found in rows.items()}
 
 
 def run_side(side: str, case: Case, env: Env, fixed: set[str]) -> dict[str, Any]:
     reset(case.setup)
     expo_reset()
+    start = _unordered(dump()) if case.must_fail_unchanged else None
     steps: list[tuple[int, Any, Any]] = []
 
     def step(fn: str, user: str | None, req: object | None, service: bool = False) -> None:
@@ -419,6 +426,9 @@ def run_side(side: str, case: Case, env: Env, fixed: set[str]) -> dict[str, Any]
         step(fn, user, req)
     rows = dump()
     result = normalize(steps[0][0], steps[0][1], rows, fixed, steps[0][2])
+    if case.must_fail_unchanged:
+        sent = (steps[0][2] or {}).get("messages")
+        result["failed_unchanged"] = steps[0][0] == 500 and _unordered(rows) == start and not sent
     if len(steps) > 1:
         result["then"] = [
             normalize(s, b, {t: [] for t in DUMP_TABLES}, fixed, e) | {"db": None} for s, b, e in steps[1:]
@@ -434,6 +444,12 @@ def compare(
     for side in order:
         results[side] = run_side(side, case, env, fixed)
     differences = diff(results["edge"], results["server"])
+    if case.must_fail_unchanged:
+        differences += [
+            f"{side}: 500 · DB 그대로 · 푸시 없음이 아님"
+            for side in order
+            if not results[side]["failed_unchanged"]
+        ]
     return not differences, differences, results["edge"], results["server"]
 
 

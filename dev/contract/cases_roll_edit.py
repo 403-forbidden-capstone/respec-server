@@ -563,6 +563,7 @@ def edit_cases() -> list[Case]:
             upd({"title": "실패 주입", "appointment_at": at(2, 8)}, scope="following", confirmed=True),
             setup=series + FAIL_ROW_WRITE,
             then=[("$sql", None, DROP_FAIL)],
+            must_fail_unchanged=True,
         ),
         Case(
             "edit/원자성 · 실패한 뒤 같은 요청을 다시 보내면 끝남",
@@ -575,7 +576,9 @@ def edit_cases() -> list[Case]:
                 (
                     "appointment-edit",
                     "A",
-                    upd({"title": "실패 주입", "appointment_at": at(2, 8)}, scope="following", confirmed=True),
+                    upd(
+                        {"title": "실패 주입", "appointment_at": at(2, 8)}, scope="following", confirmed=True
+                    ),
                 ),
             ],
         ),
@@ -586,6 +589,7 @@ def edit_cases() -> list[Case]:
             upd({"title": "실패 주입", "appointment_at": at(3, 9)}, appt=3, confirmed=True),
             setup=group_setup + FAIL_ROW_WRITE,
             then=[("$sql", None, DROP_FAIL)],
+            must_fail_unchanged=True,
         ),
         Case(
             "edit/원자성 · 이후 모두 지우기의 재시도 기록 지우기 실패(500, 회차 · 규칙 그대로)",
@@ -598,5 +602,6 @@ def edit_cases() -> list[Case]:
             + "', current_date + 20, date_trunc('day', now()));"
             + FAIL_ATTEMPTS_DELETE,
             then=[("$sql", None, DROP_FAIL)],
+            must_fail_unchanged=True,
         ),
     ]

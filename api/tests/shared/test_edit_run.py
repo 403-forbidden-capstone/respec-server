@@ -1938,10 +1938,13 @@ def _state_of(db: FakeDb) -> str:
 
 
 class _WrappedRpc:
-    """service 클라이언트의 DB 함수 호출을 가로챔 — before(args)는 부르기 직전에(그사이 바뀐 것 흉내), lost는 답을 잃은 모양(committed면 DB에는 반영)"""
+    """service 클라이언트의 DB 함수 호출을 가로챔 — before(args)는 부르기 직전에(그사이 바뀐 것 흉내), lost는 답을 잃은 모양(committed면 DB에는 반영),
+    after()는 부른 직후에, code는 답을 잃은 오류의 code (게이트웨이 JSON은 None)"""
 
-    def __init__(self, service, before=None, lost: str | None = None) -> None:
-        self.service, self.before, self.lost = service, before, lost
+    def __init__(
+        self, service, before=None, lost: str | None = None, after=None, code: str | None = ""
+    ) -> None:
+        self.service, self.before, self.lost, self.after, self.code = service, before, lost, after, code
 
     def from_(self, table: str):
         return self.service.from_(table)
@@ -1958,8 +1961,10 @@ class _WrappedRpc:
                         outer.before(args)
                     if outer.lost != "dropped":
                         result = await outer.service.rpc(name, args)
+                    if outer.after:
+                        outer.after()
                     if outer.lost:
-                        return Result(error={"code": "", "message": "ReadTimeout"})
+                        return Result(error={"code": outer.code, "message": "ReadTimeout"})
                     return result
 
                 return run().__await__()
@@ -2003,6 +2008,50 @@ async def test_약속_쓰기의_응답만_잃으면_저장을_확인하고_이�
         a["scheduled_at"] for a in alarms_of(env.db, id_, A)
     )
     assert len(spy.sent) == 1
+
+
+@async_test
+async def test_답을_잃은_뒤_알람을_다시_못_읽어도_계산한_값으로_알림까지_보냄():
+    env, id_ = await group_case([A, B])
+    spy = push_spy()
+    ctx = ctx_for(env, A, kakao=fake_kakao().lookup, push=spy.push)
+
+    def break_alarm_reads() -> None:  # 저장은 됐는데 그 뒤 알람 읽기가 실패
+        env.db.fail_on.append({"table": "alarms", "op": "select"})
+
+    lost = replace(
+        ctx, service=_WrappedRpc(ctx.service, lost="committed", after=break_alarm_reads, code=None)
+    )
+    done = await update_appointment(lost, upd(id_, {"at": kst("2026-10-29T08:30")}, "this", True))
+    env.db.fail_on.clear()
+    assert done["saved"]
+    assert len(spy.sent) == 1
+    assert sorted(p["alarmId"] for p in done["ring_packages"]) == sorted(alarm_ids(env.db, id_, A))
+    stored = {a["alarm_id"]: a["scheduled_at"] for a in alarms_of(env.db, id_, A)}
+    assert {a["alarm_id"]: parse_iso(a["scheduled_at"]) for a in done["alarms"]} == {
+        k: parse_iso(v) for k, v in stored.items()
+    }
+
+
+@async_test
+async def test_약속_행은_같아도_만든_알람이_없으면_실패로_봄():
+    """답을 잃은 쓰기가 DB에 안 닿았는데 다른 사람이 같은 값을 먼저 저장한 경우 — 우리가 만들 알람 id가 없음"""
+    env, id_ = await group_case([A, B])
+    # ARRIVE를 지워 두면 고치기가 새로 만듦 (insert가 있는 쓰기)
+    for pid_alarm in [a for a in alarms_of(env.db, id_, A) if a["alarm_type"] == "ARRIVE"]:
+        env.db.rows("alarms").remove(pid_alarm)
+    spy = push_spy()
+    ctx = ctx_for(env, A, kakao=fake_kakao().lookup, push=spy.push)
+
+    def same_values_by_other(args) -> None:
+        row(env.db, id_).update(args["p_patch"])
+
+    lost = replace(ctx, service=_WrappedRpc(ctx.service, before=same_values_by_other, lost="dropped"))
+    await expect_http(
+        lambda: update_appointment(lost, upd(id_, {"at": kst("2026-10-29T08:30")}, "this", True)),
+        "INTERNAL",
+    )
+    assert len(spy.sent) == 0
 
 
 @async_test
