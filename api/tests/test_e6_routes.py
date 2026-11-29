@@ -3,6 +3,7 @@
 
 import pytest
 
+from app.core.safety.rate import UserRateLimiter
 from app.routers import account_delete, alarm_events_device, briefing_device, notify, suggestion_apply
 from app.shared.auth_admin import AuthApiError
 
@@ -163,6 +164,17 @@ def test_로그아웃한_토큰으로는_키를_안_내줌(client, signer, devic
         client.post("/fn/briefing-device", json=body, headers=bearer(signer.token())), 401, "AUTH_REQUIRED"
     )
     assert device_db.rows("briefing_devices") == []
+
+
+def test_기기_키_길도_사용자당_한도(client, signer, device_db):
+    mine = bearer(signer.token())
+    issued = client.post("/fn/briefing-device", json={"action": "issue", "device_id": ID}, headers=mine)
+    key = {"Authorization": f"Bearer {issued.json()['token']}"}
+    client.app.state.user_limiter = UserRateLimiter(per_minute=1, max_users=10)
+    assert client.post("/fn/alarm-events-device", json={}, headers=key).status_code == 400
+    blocked = client.post("/fn/alarm-events-device", json={}, headers=key)
+    error_of(blocked, 429, "RATE_LIMITED")
+    assert int(blocked.headers["retry-after"]) >= 1
 
 
 def test_action이_다르면_400(client, signer, device_db):
