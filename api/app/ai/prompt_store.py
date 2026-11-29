@@ -162,7 +162,8 @@ def github_download(client: httpx.AsyncClient) -> Callable[[str, str], Awaitable
 
     async def download(commit: str, name: str) -> bytes:
         async def attempt(seconds: float) -> _Fetched:
-            async with client.stream("GET", prompt_url(commit, name), timeout=seconds) as response:
+            limits = safety.http_timeout(seconds)
+            async with client.stream("GET", prompt_url(commit, name), timeout=limits) as response:
                 content = bytearray()
                 if response.status_code == 200:
                     async for chunk in response.aiter_bytes():
