@@ -195,6 +195,65 @@ def test_429가_오래_기다리라면_같은_모델은_건너뛰고_대체_모�
     assert safety.registry().snapshot()["fallbacks"] == {"llm_model": 1}
 
 
+@pytest.mark.parametrize(("retry_after", "primary_calls"), [(None, 1), (1.0, 2), (3.0, 1)])
+def test_429는_2초_안에_다시_하라고_할_때만_같은_모델로(retry_after, primary_calls):
+    limited = LlmClientError("rate_limit", "429", status=429, retry_after=retry_after)
+    client = FakeLlm(primary=[limited], fallback=[answer(model=FALLBACK)])
+    assert run(ask(gateway(client))).ok
+    assert client.models == [PRIMARY] * primary_calls + [FALLBACK]
+
+
+def test_대체도_실패하면_처음_실패를_답하고_까닭에_둘_다():
+    client = FakeLlm(
+        primary=[LlmClientError("timeout", "느림")],
+        fallback=[LlmClientError("not_found", "no model", status=404)],
+    )
+    result = run(ask(gateway(client)))
+    assert (result.code, result.call.model, result.call.attempts) == ("TIMEOUT", PRIMARY, 2)
+    assert "BAD_REQUEST" in result.reason and "no model" in result.reason
+
+
+def test_실패_까닭이_로그에_남음(caplog):
+    client = FakeLlm(primary=[LlmClientError("auth", "API key not valid", status=400)])
+    assert run(ask(gateway(client))).code == "AUTH"
+    assert "API key not valid" in caplog.text
+
+
+def test_모델_답의_못_쓰는_글자는_바꾸고_받음():
+    client = FakeLlm(primary=[answer(text='{"reply": "좋아요 \\ud83d\\u0000!", "acts": [], "end": false}')])
+    result = run(ask(gateway(client), "T1"))
+    assert result.ok, result.reason
+    assert result.data["reply"] == "좋아요 \ufffd!"
+    result.data["reply"].encode("utf-8")
+
+
+def test_단가표에_없는_모델도_상한에_셈():
+    from app.ai.gateway import Models
+
+    class Any_(FakeLlm):
+        async def create(self, request, *, timeout):
+            self.calls.append(request)
+            return answer(model="gemini-flash-latest")
+
+    gw = gateway(Any_(), models=Models("gemini-flash-latest", None))
+    result = run(ask(gw))
+    expected = (1000 * 0.75 + 100 * 3.75) / 1e6
+    assert result.call.cost_usd == pytest.approx(expected) and result.call.flags == ["price_unknown"]
+    assert gw.ledger.spent == pytest.approx(expected)
+
+
+def test_기록이_요청의_시간_예산을_끄지_않음():
+    async def writes(_record, **_extra):
+        budget.mark_write()  # DB 쓰기가 하는 일
+
+    async def go():
+        with safety.request_budget(5.0):
+            await ask(gateway(FakeLlm(primary=[answer()]), recorder=writes))
+            return budget.remaining()
+
+    assert run(go()) is not None
+
+
 def test_시간_초과는_같은_모델로_다시_안_하고_대체_모델(monkeypatch):
     short_timeout(monkeypatch, "T3", 0.03)
     client = FakeLlm(primary=["hang"], fallback=[answer()])
@@ -385,6 +444,28 @@ def test_부르는_쪽이_취소하면_두_요청_모두_끊고_예약을_돌려
     assert safety.registry().limiter("llm").active == 0
 
 
+def test_늘_무응답인_처음_모델은_차단기가_열려_바로_대체(quick_hedge, monkeypatch):
+    monkeypatch.setattr(config, "BREAKER_MIN_CALLS", 2)
+    client = FakeLlm(primary=["hang"], fallback=[answer(T1_OK, model=FALLBACK)])
+    gw = gateway(client)
+
+    async def three():
+        return [await ask(gw, "T1") for _ in range(3)]
+
+    results = run(three())
+    assert all(r.ok for r in results)
+    assert client.models == [PRIMARY, FALLBACK, PRIMARY, FALLBACK, FALLBACK]
+    assert results[2].call.attempts == 1
+
+
+def test_처음_모델이_거절하면_헤징_답으로_바꾸지_않음(quick_hedge):
+    client = FakeLlm(
+        primary=[(0.05, answer(text="", stop="refusal"))], fallback=[(0.2, answer(T1_OK, model=FALLBACK))]
+    )
+    result = run(ask(gateway(client), "T1"))
+    assert result.code == "REFUSED" and client.cancelled == [FALLBACK]
+
+
 # --- 시간 예산 ---
 
 
@@ -506,5 +587,7 @@ def test_사용자_하루_횟수(monkeypatch):
 def test_모르는_예외는_종류만_남김(caplog):
     client = FakeLlm(primary=[ValueError("비밀 글")], fallback=[ValueError("비밀 글")])
     result = run(ask(gateway(client)))
-    assert (result.code, result.reason) == ("UPSTREAM", "ValueError")
+    assert (
+        result.code == "UPSTREAM" and result.reason.startswith("ValueError") and "비밀" not in result.reason
+    )
     assert "비밀 글" not in caplog.text and "샘플" not in caplog.text

@@ -107,6 +107,19 @@ def test_장부는_DB를_못_읽으면_메모리_값으로_가고_1분_뒤_다�
     assert tries == [100.0, 161.0] and ledger.spent == pytest.approx(0.7)
 
 
+def test_재시작_직후_동시에_와도_오늘_비용을_읽은_뒤_상한을_봄():
+    async def slow(_since):
+        await asyncio.sleep(0.02)
+        return 5.0
+
+    ledger = DailyLedger(load_spent=slow)
+
+    async def go():
+        return await asyncio.gather(*(ledger.start(f"u{i}", 0.001) for i in range(5)))
+
+    assert run(go()) == ["cost_day"] * 5
+
+
 def test_장부가_기억하는_사용자_수는_상한(monkeypatch):
     monkeypatch.setattr(config, "LLM_MAX_USERS", 3)
     ledger = DailyLedger()

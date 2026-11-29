@@ -11,6 +11,7 @@
   · api 프로세스 하나의 장부. scheduler에서 LLM을 부르게 되면 따로 셈
 """
 
+import asyncio
 import logging
 import math
 import re
@@ -69,12 +70,21 @@ def cost_usd(model: str, usage: Usage | None, today: date) -> float | None:
     price = price_of(model, today)
     if price is None or usage is None:
         return None
+    return _cost(price, usage)
+
+
+def _cost(price: Price, usage: Usage) -> float:
     total = (
         max(0, usage.input_tokens or 0) * price.input
         + max(0, usage.cache_read_tokens or 0) * price.cache_read
         + max(0, usage.output_tokens or 0) * price.output
     )
     return round(total / 1e6, 9)
+
+
+def worst_cost_usd(usage: Usage, today: date) -> float:
+    """단가표에 없는 모델의 사용량 — 가장 비싼 단가로"""
+    return _cost(_worst(today), usage)
 
 
 def estimate_usd(request: LlmRequest, today: date) -> tuple[float, float]:
@@ -114,6 +124,7 @@ class DailyLedger:
         self.blocked_cost = 0
         self.blocked_user = 0
         self._next_load = 0.0
+        self._loading = asyncio.Lock()  # 첫 읽기를 동시에 온 요청이 함께 기다림
 
     def today(self) -> date:
         return kst_day(self._now())
@@ -128,9 +139,15 @@ class DailyLedger:
             self._next_load = 0.0
 
     async def _ensure_loaded(self) -> None:
-        if self.loaded or self._load is None or self._clock() < self._next_load:
+        if self.loaded or self._load is None:
             return
-        self._next_load = self._clock() + LOAD_RETRY_SECONDS  # 읽는 동안 다른 요청은 메모리 값으로
+        async with self._loading:  # 읽는 동안 온 요청은 기다렸다가 그 값으로 상한을 봄
+            if self.loaded or self._clock() < self._next_load:
+                return  # 방금 못 읽었으면 1분 동안은 메모리 값으로
+            await self._load_today()
+
+    async def _load_today(self) -> None:
+        self._next_load = self._clock() + LOAD_RETRY_SECONDS
         day = self._day
         try:
             already = await self._load(day_start(day))

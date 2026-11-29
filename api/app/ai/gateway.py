@@ -12,17 +12,19 @@ Edge와 다른 것: 시간 초과 다시 보내기(Edge T1 · T2 · T3 · T4 · 
 """
 
 import asyncio
+import contextvars
 import json
 import logging
+import math
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from typing import Any
 
 from ..core import safety
-from ..core.read import js_trim
+from ..core.read import clean_text, js_trim
 from ..core.safety import budget, config
-from .cost import DailyLedger, cost_usd, estimate_usd
+from .cost import DailyLedger, cost_usd, estimate_usd, worst_cost_usd
 from .llm_types import (
     FAIL_MESSAGES,
     AiCallRecord,
@@ -94,7 +96,9 @@ def _llm_fault(exc: BaseException) -> safety.Fault | None:
     if not isinstance(exc, LlmClientError):
         return None
     if exc.kind == "rate_limit":
-        return safety.Fault(safety.Kind.RATE_LIMITED, exc.retry_after)
+        # 기다릴 시간을 안 알려 준 429(하루 한도 등)는 같은 모델로 다시 안 보냄 — Edge와 같음
+        wait = math.inf if exc.retry_after is None else exc.retry_after
+        return safety.Fault(safety.Kind.RATE_LIMITED, wait)
     if exc.kind in ("overloaded", "server"):
         return safety.Fault(safety.Kind.SERVER, exc.retry_after)
     if exc.kind == "connection":
@@ -102,6 +106,17 @@ def _llm_fault(exc: BaseException) -> safety.Fault | None:
     if exc.kind == "timeout":
         return safety.Fault(safety.Kind.TIMEOUT)
     return None  # 우리 요청 · 설정 문제는 다시 안 함, 차단기에도 안 셈
+
+
+def _clean(value: Any) -> Any:
+    """모델 답의 짝 없는 서로게이트 → U+FFFD, NUL은 지움 — DB(jsonb · text)에 못 넣는 글자"""
+    if isinstance(value, str):
+        return clean_text(value).replace("\x00", "")
+    if isinstance(value, list):
+        return [_clean(v) for v in value]
+    if isinstance(value, dict):
+        return {_clean(k): _clean(v) for k, v in value.items()}
+    return value
 
 
 def _interpret(point: str, request: LlmRequest, response: LlmResponse) -> _Outcome:
@@ -134,7 +149,7 @@ def _interpret(point: str, request: LlmRequest, response: LlmResponse) -> _Outco
         raise ValueError("JSON이 아닌 상수")  # NaN · Infinity — JS JSON.parse는 거절함
 
     try:
-        parsed = json.loads(text, parse_constant=reject)
+        parsed = _clean(json.loads(text, parse_constant=reject))
     except (ValueError, RecursionError):
         return fail("BAD_OUTPUT", "JSON 파싱 실패 (모델 출력이 JSON이 아님)")
     schema_id = POINTS[point].schema
@@ -220,6 +235,10 @@ class _Run:
             actual = cost_usd(response.model or model, response.usage, self.gateway.ledger.today())
             if actual is None:
                 actual = cost_usd(model, response.usage, self.gateway.ledger.today())
+            if actual is None and response.usage is not None:
+                # 단가표에 없는 모델 — 가장 비싼 단가로 세어 상한이 걸리게
+                actual = worst_cost_usd(response.usage, self.gateway.ledger.today())
+                self.flag("price_unknown")
             if actual is not None:
                 self.add_cost(actual)
             return _interpret(self.point, request, response)
@@ -272,12 +291,21 @@ class _Run:
         self.fallback_tried = True
         return asyncio.create_task(self.send(fallback, retries=0, reserved=reserved))
 
+    @staticmethod
+    def count_slow(model: str) -> None:
+        """헤징에 져서 끊은 요청도 그 모델의 차단기에 실패 하나 — 안 세면 늘 무응답이어도 차단기가 안 열림"""
+        breaker = safety.registry().breaker(f"llm:{model}")
+        permit = breaker.allow()
+        if permit is not None:
+            breaker.record(permit, False)
+
     async def first_round(self, reserved: float) -> tuple[_Outcome, bool]:
         """처음 모델 + 필요하면 헤징 → (처음 쓸 수 있는 답 또는 처음 모델의 실패, 헤징이 이겼나)"""
         primary = asyncio.create_task(
             self.send(self.request.model, retries=config.LLM.retries, reserved=reserved)
         )
         tasks = [primary]
+        hedge_beat_primary = False
         try:
             if self.point in config.LLM_HEDGE_POINTS:
                 done, _ = await asyncio.wait({primary}, timeout=config.LLM_HEDGE_AFTER_SECONDS)
@@ -292,7 +320,10 @@ class _Run:
                 for task in sorted(done, key=tasks.index):  # 같이 끝나면 처음 모델 먼저
                     outcome = task.result()
                     if outcome.ok:
+                        hedge_beat_primary = task is not primary and not primary.done()
                         return outcome, task is not primary
+                    if task is primary and outcome.code == "REFUSED":
+                        return outcome, False  # 처음 모델의 거절은 대체 답으로 바꾸지 않음
             return primary.result(), False
         finally:
             for task in tasks:
@@ -300,6 +331,8 @@ class _Run:
             await asyncio.gather(
                 *tasks, return_exceptions=True
             )  # 진 쪽 · 취소된 요청의 정산이 끝난 뒤 돌아감
+            if hedge_beat_primary:
+                self.count_slow(self.request.model)
 
     async def run(self, reserved: float) -> _Outcome:
         outcome, hedge_won = await self.first_round(reserved)
@@ -327,11 +360,17 @@ class _Run:
             self.fallback_tried = True
             safety.note_fallback("llm_model")
         second = await self.send(next_model, retries=0, reserved=again)
-        if second.ok and is_fallback:
-            self.flag("fallback")
         if STRAY_FLAG in second.flags:
             self.flag(STRAY_FLAG)
-        return second
+        if second.ok:
+            if is_fallback:
+                self.flag("fallback")
+            return second
+        # 두 번째도 실패 → 처음 실패를 답함(까닭에 둘 다). 처음 것이 차단기에 막혀 안 보낸 것이면 두 번째가 더 알려 줌
+        if outcome.code == "CIRCUIT_OPEN" and second.code != "CIRCUIT_OPEN":
+            return second
+        outcome.reason = f"{outcome.reason} / 다시 보냄({next_model}): {second.code} {second.reason}"
+        return outcome
 
 
 class LlmGateway:
@@ -351,6 +390,7 @@ class LlmGateway:
         self.prompts = prompts
         self.recorder = recorder
         self._clock = clock
+        self._recording: set[asyncio.Task] = set()  # 도는 중인 기록 작업 (참조를 들고 있어야 안 사라짐)
 
     async def call_point(
         self,
@@ -381,25 +421,42 @@ class LlmGateway:
             else:
                 result = await self._send(point, request, record, user_id)
         if self.recorder is not None:
-            try:
-                await self.recorder(
-                    result.call,
-                    user_id=user_id,
-                    session_id=session_id,
-                    io=record_io(result) if record_io else None,
-                )
-            except Exception as exc:  # noqa: BLE001 — 기록 실패가 답을 버리지 않게
-                log.error("ai_calls 기록 실패 point=%s: %s", point, type(exc).__name__)
+            # 빈 context의 작업으로 — 기록(DB 쓰기)이 부른 요청의 시간 예산을 끄지 않게. 부른 쪽이 취소돼도 끝까지 씀
+            task = asyncio.get_running_loop().create_task(
+                self._record(point, result, user_id, session_id, record_io), context=contextvars.Context()
+            )
+            self._recording.add(task)
+            task.add_done_callback(self._recording.discard)
+            await asyncio.shield(task)
         if not result.ok:
-            # 공급자 오류 원문은 앱에 안 보내고 로그에만 (프롬프트 · 키 · 사용자 글은 reason에 없음)
+            # 공급자 오류 원문은 앱에 안 보내고 로그에만 (프롬프트 · 키는 reason에 없음)
             log.warning(
-                "[ai] %s %s request_id=%s attempts=%d",
+                "[ai] %s %s request_id=%s attempts=%d %s",
                 point,
                 result.code,
                 result.call.request_id or "-",
                 result.call.attempts,
+                result.reason or "",
             )
         return result
+
+    async def _record(
+        self,
+        point: str,
+        result: LlmResult,
+        user_id: str,
+        session_id: str | None,
+        record_io: Callable[[LlmResult], Any] | None,
+    ) -> None:
+        try:
+            await self.recorder(
+                result.call,
+                user_id=user_id,
+                session_id=session_id,
+                io=record_io(result) if record_io else None,
+            )
+        except Exception as exc:  # noqa: BLE001 — 기록 실패가 답을 버리지 않게
+            log.error("ai_calls 기록 실패 point=%s: %s", point, type(exc).__name__)
 
     @staticmethod
     def _setup_problems(request: LlmRequest, cache_system: bool) -> list[str]:
