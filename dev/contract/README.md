@@ -34,7 +34,7 @@ Edge는 도커 안에서 돌아 가짜 서버를 `host.docker.internal:28999`로
 ## 실행
 
 ```bash
-python dev/contract/run.py                          # 전부 (13그룹 · 459경우, 10분쯤)
+python dev/contract/run.py                          # 전부 (13그룹 · 465경우, 10분쯤)
 python dev/contract/run.py --group wake,editpush    # 그룹만
 python dev/contract/run.py --only "토큰 없음"        # 이름에 글자가 든 경우만
 python dev/contract/run.py --out dev/.stack/계약시험.json   # 경우별 요약(응답 · 보낸 푸시)과 다른 곳을 저장 (dev/.stack은 .gitignore 대상)
@@ -45,13 +45,13 @@ python dev/contract/run.py --out dev/.stack/계약시험.json   # 경우별 요�
 | `suggest` | alarm-suggest (미리보기) | 41 |
 | `commit` | alarm-commit (저장) | 47 |
 | `roll` | alarm-roll (본인 길 · 배치) | 23 |
-| `edit` | appointment-edit (수정 · 삭제 · 복원 · 나가기) | 51 |
+| `edit` | appointment-edit (수정 · 삭제 · 복원 · 나가기 · 중간 실패 원자성 4) | 55 |
 | `wake` | wake-check — 본인 미확인 · 친구 '깨워 볼까요?' · 후속 '일어났어요' | 30 |
 | `editpush` | appointment-edit 공동 약속 푸시 — 바뀜 · 취소 · 조용한 푸시 · 확인 필요 | 20 |
 | `suggestgen` | suggestion-generate (후보 · 만든 수 · 건너뛴 수 · 두 번째 실행) | 18 |
 | `sync` | 11/15 뒤 바뀐 알람 동작 — 말소리 설정 · 늦잠 지각 기록 · 순수 준비시간(설정 · 기록 보정) · 장소 미정 저장 · 따로 울리는 기상 · 일정 없는 기상 합치기 · 만든 사람이 아닌 그룹원의 수정 · 삭제 · 루틴 제안 (`cases_sync.py`) | 115 |
-| `account` | account-delete — 정리 뒤 삭제 · 남의 id 403 · 깨진 본문 · 삭제 뒤 같은 토큰 401. 지워지는 시험 계정 D는 쪽마다 다시 만들고, Auth에 남았는지도 견줌 (`cases_moved.py`) | 8 |
-| `device` | briefing-device(기기 키 발급 · 폐기)와 그 키로 부르는 alarm-events-device(키 확인 401 · 받는 조합 · 남의 알람 · 다시 보내기 · 그날 기록 · 정정 · 입력 오류) | 38 |
+| `account` | account-delete — 정리 뒤 삭제 · 남의 id 403 · 깨진 본문 · 삭제 뒤 같은 토큰 401. 로그아웃한 토큰 401. 지워지는 시험 계정 D는 쪽마다 다시 만들고, Auth에 남았는지도 견줌 (`cases_moved.py`) | 9 |
+| `device` | briefing-device(기기 키 발급 · 폐기)와 그 키로 부르는 alarm-events-device(키 확인 401 · 받는 조합 · 남의 알람 · 다시 보내기 · 그날 기록 · 정정 · 입력 오류) · 로그아웃한 토큰으로 발급 401 | 39 |
 | `notify` | notify — 친구 요청 · 수락 · 알람 시각 제안 · 깨우기(판정 · 횟수 되돌리기) · 모임 알림 · 만료 토큰 · 권한 403 · 입력 오류 | 27 |
 | `apply` | suggestion-apply — 적용 · 고쳐 적용 · 무시 · 되돌리기 · 직접 고친 알람 · 지난 알람 · 404 · 409 · 422 · 입력 오류 | 24 |
 | `keys` | alarm-commit 요청 키(`Idempotency-Key`) — **서버만**(Edge는 키를 무시): 같은 키 · 같은 요청 → 같은 응답 · 행 안 늘어남, 같은 키 · 다른 본문 → 409, 키 길이 · 글자 경계, 사용자별 키, 실패한 요청의 키는 안 남음, 장소 미정 저장의 `resend` 다시 보내기 | 17 |
@@ -79,4 +79,4 @@ python dev/contract/run.py --out dev/.stack/계약시험.json   # 경우별 요�
 
 - 장소를 안 정한 일정에 `alarm-suggest` · `alarm-commit`을 부르면 Edge · 서버 **둘 다 500**(`INTERNAL`) — 다른 점은 아니지만 본 레포 동작에 남은 문제. `sync/장소 미정 …(둘 다 500)` 두 경우가 지금 모습을 기록함
 - `토큰 없음(401)`: `verify_jwt = true`인 함수(alarm-suggest · alarm-commit · appointment-edit)는 Edge 게이트웨이가 본문(`{code: UNAUTHORIZED_NO_AUTH_HEADER, message, msg}`)을 만들고, 서버는 `{error: {code: AUTH_REQUIRED, message}}`. 상태는 둘 다 401이고 앱(`mobile/src/lib/edge.ts`)은 상태로 `AUTH_REQUIRED`를 골라 영향 없음. `account-delete` · `briefing-device` · `notify` · `suggestion-apply`도 같음(이 넷의 '토큰 없음'은 경우에 안 넣고 `api/tests/test_e6_routes.py`가 401을 봄).
-- `account-delete`: 토큰 확인 중 Auth에 못 닿거나 5xx면 서버는 `AUTH_UNAVAILABLE` 503, Edge는 401. 서버가 일부러 가른 것(401이면 앱이 '이미 지워졌을 수 있음'으로 읽음). 이 상황은 계약 시험으로 못 만들어 `api/tests/test_e6_routes.py`가 봄
+- `account-delete` · `briefing-device`: 토큰 확인 중 Auth에 못 닿음 · 5xx · 오류 코드 없는 거절(서버 열쇠가 틀림)이면 서버는 `AUTH_UNAVAILABLE` 503, Edge는 401. 서버가 일부러 가른 것(401이면 앱이 '계정이 이미 지워졌을 수 있음'으로 읽음). 이 상황은 계약 시험으로 못 만들어 `api/tests/test_e6_routes.py`가 봄

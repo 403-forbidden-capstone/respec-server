@@ -3,6 +3,7 @@
 supabase-js 쿼리 빌더 중 서버 함수가 쓰는 모양만 흉내 냄. 인터페이스는 `app.shared.supabase.Db`와 같음 (from_ · rpc · await → Result).
   from_(t).select/insert/update/delete/upsert + eq · neq · is_ · in_ · not_(is null) · gt · gte · lt · lte · order · limit + single · maybe_single + 개수(count · head)
   rpc(이름, 인자) — 시험이 rpc_handlers에 이름별로 답을 등록함 (호출은 rpc_calls에 남음). with_roll_rpc()는 alarm-roll이 쓰는 DB 함수 둘을 등록해 줌
+  appointment_edit_apply(일정 고치기 · 지우기의 쓰기 한 번, 한 트랜잭션)는 처음부터 들어 있음 — 중간에 실패하면(fail_on 포함) 표를 되돌림
   기본키 만들기, alarms 유일 제약(참여 조건 + 종류), CASCADE 삭제
   (L1 PR 4b) appointments.exception_kind(이번만 고친 · 지운 회차, 기본 NULL). roll_due_series 흉내는 기준 회차에서 예외 회차를 뺌
   반복 회차 칸 (alarm_roll.sql): appointments · alarms(일정 없는 알람)는 insert 때 series_id · occurrence_on을 채우고(fill_series 트리거),
@@ -20,6 +21,7 @@ TS와 이름이 달라진 곳: failOn → fail_on(dict {"table", "op"}의 목록
 """
 
 import copy
+import json
 import re
 from collections.abc import Callable, Generator
 from datetime import UTC, datetime, timedelta
@@ -27,6 +29,7 @@ from functools import cmp_to_key
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from app.shared.js import parse_iso
 from app.shared.supabase import Result
 
 Row = dict[str, Any]
@@ -149,7 +152,9 @@ class FakeDb:
             dict[str, str]
         ] = []  # {"table": ..., "op": 'select' | 'insert' | 'update' | 'delete' | 'upsert'}
         self.calls: list[str] = []
-        self.rpc_handlers: dict[str, Callable[[dict[str, Any]], Any]] = {}
+        self.rpc_handlers: dict[str, Callable[[dict[str, Any]], Any]] = {
+            "appointment_edit_apply": lambda args: edit_apply(self, args)
+        }
         self.rpc_calls: list[dict[str, Any]] = []  # {"name": ..., "args": ...}
         self.now: datetime = datetime.now(
             UTC
@@ -632,9 +637,20 @@ REQUEST_KEYS = "private.request_keys"
 
 def commit_apply(db: FakeDb, args: dict[str, Any]) -> Any:
     """public.alarm_commit_apply 흉내 — 한 번에 적용하고 어디서든 실패하면 표 전부(요청 키 줄 포함)를 부르기 전으로 되돌림"""
+    return _transaction(db, lambda: _commit_apply(db, args))
+
+
+def edit_apply(db: FakeDb, args: dict[str, Any]) -> Any:
+    """public.appointment_edit_apply 흉내 (본 레포 마이그레이션 20261129230000) — 한 트랜잭션. 권한 확인은 흉내 내지 않음(실제 SQL은 본 레포 supabase/tests/edit-rpc.mjs와 계약 시험이 확인),
+    그사이 바뀜(p_expect) · 대상이 없어짐만 같게"""
+    return _transaction(db, lambda: _edit_apply(db, args))
+
+
+def _transaction(db: FakeDb, run: Callable[[], Any]) -> Any:
+    """어디서든 실패하면 표 전부를 부르기 전으로 되돌림"""
     saved = {t: [(r, copy.deepcopy(r)) for r in rows] for t, rows in db.tables.items()}
     try:
-        return _commit_apply(db, args)
+        return run()
     except BaseException:
         for t in list(db.tables):
             if t not in saved:
@@ -1028,3 +1044,104 @@ def roll_due_series(db: FakeDb, args: dict[str, Any]) -> list[Row]:
 
     due.sort(key=lambda x: (x["due_at"], x["user_id"], x["series_id"]))
     return [{k: v for k, v in d.items() if k != "due_at"} for d in due[:limit]]
+
+
+def _edit_apply(db: FakeDb, a: dict[str, Any]) -> dict[str, Any]:
+    a = json.loads(json.dumps(a))  # JSON으로 건너가는 것처럼 — 부른 쪽의 객체를 표에 그대로 담지 않음
+    action, uid, target_id = a["p_action"], a["p_user_id"], a["p_appointment_id"]
+    found = next((r for r in db.rows("appointments") if r.get("appointment_id") == target_id), None)
+    if found is None:
+        if action in ("DELETE", "LEAVE"):
+            return {"status": "GONE", "alarms": []}
+        raise RpcError("P0002", "appointment_edit_apply: 약속을 못 찾음")
+    series_id = found.get("series_id")
+    expect = a.get("p_expect")
+    if expect and (
+        parse_iso(expect["appointment_at"]) != parse_iso(found["appointment_at"])
+        or expect["dest_name"] != found.get("dest_name")
+    ):
+        raise RpcError("P0001", "EDIT_CONFLICT")
+
+    if a["p_delete_ids"]:
+        _ok(db.from_("appointments").delete().in_("appointment_id", a["p_delete_ids"])._run())
+    if action == "LEAVE":
+        _ok(
+            db.from_("appointment_participants")
+            .delete()
+            .eq("appointment_id", target_id)
+            .eq("user_id", uid)
+            ._run()
+        )
+
+    written: list[list[Row]] = []
+    for entry in a["p_participants"]:
+        pid, owner = entry["participant_id"], entry["user_id"]
+        if not any(
+            r.get("participant_id") == pid and r.get("user_id") == owner
+            for r in db.rows("appointment_participants")
+        ):
+            raise RpcError("P0002", "appointment_edit_apply: 참여 조건을 못 찾음")
+        if entry["fields"] is not None:
+            _ok(
+                db.from_("appointment_participants")
+                .update(entry["fields"])
+                .eq("participant_id", pid)
+                .eq("user_id", owner)
+                ._run()
+            )
+        rows: list[Row] = []
+        for u in entry["alarm_updates"]:
+            changed = _ok(
+                db.from_("alarms")
+                .update(u["patch"])
+                .eq("alarm_id", u["alarm_id"])
+                .eq("participant_id", pid)
+                .eq("user_id", owner)
+                .select()
+                ._run()
+            )
+            if not changed:
+                raise RpcError("P0002", "appointment_edit_apply: 알람을 못 찾음")
+            rows.extend(changed)
+        for insert in entry["alarm_inserts"]:
+            rows.extend(
+                _ok(
+                    db.from_("alarms")
+                    .insert({**insert, "user_id": owner, "participant_id": pid})
+                    .select()
+                    ._run()
+                )
+            )
+        if entry["alarm_removes"]:
+            _ok(
+                db.from_("alarms")
+                .delete()
+                .in_("alarm_id", entry["alarm_removes"])
+                .eq("participant_id", pid)
+                .eq("user_id", owner)
+                ._run()
+            )
+        written.append(rows)
+
+    if a["p_clear_rule"]:
+        _ok(
+            db.from_("appointments")
+            .update({"recurrence_rule": None})
+            .eq("creator_id", uid)
+            .eq("series_id", series_id)
+            .not_("recurrence_rule", "is", None)
+            ._run()
+        )
+    if a["p_patch"] is not None:
+        changed = _ok(
+            db.from_("appointments").update(a["p_patch"]).eq("appointment_id", target_id).select()._run()
+        )
+        if len(changed) != 1:
+            raise RpcError("P0002", "appointment_edit_apply: 약속을 못 찾음")
+    attempts = a["p_clear_attempts"]
+    if attempts is not None:
+        query = db.from_("roll_attempts").delete().eq("user_id", uid).eq("series_id", series_id)
+        if not attempts.get("all"):
+            query = query.gt("occurrence_on", attempts["after"])
+        _ok(query._run())
+    return {"status": "OK", "alarms": written}
