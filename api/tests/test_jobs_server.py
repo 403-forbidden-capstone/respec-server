@@ -111,7 +111,7 @@ def test_run_wake_check_기록이_실패해도_영수증_확인은_돌고_실패
 
 
 def test_run_suggestion_generate_edge_응답과_같은_모양():
-    """suggestion-generate 응답: { candidates, created, skipped }"""
+    """suggestion-generate 응답: { candidates, created, skipped, routine: { users, created, skipped } }"""
     db = FakeDb()
     db.rpc_handlers["prepare_suggestion_inputs"] = lambda args: [
         {
@@ -124,9 +124,18 @@ def test_run_suggestion_generate_edge_응답과_같은_모양():
             "residuals": [2, 10, 14, 12],
         }
     ]
+    db.rpc_handlers["routine_suggestion_inputs"] = lambda args: []
     result = run(run_suggestion_generate(db, NOW))
-    assert result == {"candidates": 1, "created": 1, "skipped": 0}
-    assert db.rpc_calls == [{"name": "prepare_suggestion_inputs", "args": {"p_now": to_iso(NOW)}}]
+    assert result == {
+        "candidates": 1,
+        "created": 1,
+        "skipped": 0,
+        "routine": {"users": 0, "created": 0, "skipped": 0},
+    }
+    assert db.rpc_calls == [
+        {"name": "prepare_suggestion_inputs", "args": {"p_now": to_iso(NOW)}},
+        {"name": "routine_suggestion_inputs", "args": {"p_now": to_iso(NOW)}},
+    ]
     assert db.rows("alarm_suggestions") == [
         {
             "user_id": "u1",

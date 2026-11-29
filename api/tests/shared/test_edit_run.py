@@ -9,7 +9,7 @@ import asyncio
 import functools
 import json
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -20,7 +20,7 @@ import pytest
 from app.core.errors import AppError
 from app.core.read import Reader
 from app.kakao import KakaoError
-from app.shared.commit import CommitCtx, persist_appointment
+from app.shared.commit import CommitCtx, commit_place_pending, persist_appointment
 from app.shared.edit_run import (
     SYNC_CONCURRENCY,
     EditCtx,
@@ -33,7 +33,7 @@ from app.shared.edit_run import (
 from app.shared.js import from_ms, ms, parse_iso, to_iso
 from app.shared.notify import NotifyOptions
 from app.shared.plan import ALARM_COLUMNS, PlanContext, build_plan
-from app.shared.requests import read_commit_request
+from app.shared.requests import PlacePendingInput, read_commit_request
 from app.shared.roll import RollDeps, run_roll
 from app.shared.supabase import Result
 from app.shared.tz import local_date_key, local_day_range
@@ -1317,8 +1317,8 @@ async def test_남의_개인_약속은_못_고치고_못_지움():
 
 
 @async_test
-async def test_공동_약속_만든_사람만_고치기_지우기():
-    """공동 약속: 만든 사람만 고치기 · 지우기 (참여만 한 사람은 FORBIDDEN), 반복은 아직 못 고침, 제목 · 중요도만 고치면 다른 참여자의 알람은 그대로, 지우면 약속 전체가 사라짐"""
+async def test_공동_약속_그룹원_누구나_고치기_지우기():
+    """공동 약속 (#619): 그룹원 누구나 고치기 · 지우기(만든 사람이 아니어도), 그룹 밖 사람은 NOT_FOUND, 반복은 아직 못 고침, 제목 · 중요도만 고치면 다른 참여자의 알람은 그대로, 지우면 약속 전체가 사라짐"""
     env = setup([A, B])
     env.db.rows("group_members").extend(
         [
@@ -1332,12 +1332,16 @@ async def test_공동_약속_만든_사람만_고치기_지우기():
     b_alarms = alarm_ids(env.db, id_, B)
     before = snap(env.db)
 
-    b = ctx_for(env, B)
+    out = ctx_for(env, "u-x")  # 그룹에 없는 사람
     await expect_http(
-        lambda: update_appointment(b, upd(id_, {"title": "가로채기"}, "this", True)), "FORBIDDEN"
+        lambda: update_appointment(out, upd(id_, {"title": "가로채기"}, "this", True)), "NOT_FOUND"
     )
-    await expect_http(lambda: delete_appointment(b, del_(id_)), "FORBIDDEN")
+    assert (await delete_appointment(out, del_(id_)))["deleted"] is False  # 안 보이는 약속
     assert snap(env.db) == before
+
+    b = ctx_for(env, B)
+    assert (await update_appointment(b, upd(id_, {"title": "팀플 (B가 고침)"}, "this", True)))["saved"]
+    assert row(env.db, id_)["creator_id"] == A  # 만든 사람 기록은 그대로
 
     a = ctx_for(env, A)
     await expect_http(
@@ -1361,7 +1365,8 @@ async def test_공동_약속_만든_사람만_고치기_지우기():
     participant_of(env.db, id_, B)["arrived_at"] = None
     assert list(env.service_tables) == ["appointment_participants"]
 
-    gone = await delete_appointment(a, del_(id_))
+    a_alarms = alarm_ids(env.db, id_, A)
+    gone = await delete_appointment(b, del_(id_))  # 만든 사람이 아닌 그룹원도 지움
     assert [gone["deleted"], gone["mode"]] == [True, "ROW"]
     assert (
         len(env.db.rows("appointments"))
@@ -1370,8 +1375,8 @@ async def test_공동_약속_만든_사람만_고치기_지우기():
         == 0
     )
     assert (
-        any(x in b_alarms for x in gone["canceled_alarm_ids"]) is False
-    )  # 내 알람만 돌려줌 (B의 폰은 B의 다음 맞추기에서 정리)
+        any(x in a_alarms for x in gone["canceled_alarm_ids"]) is False
+    )  # 내 알람만 돌려줌 (A의 폰은 취소 푸시 · 다음 맞추기에서 정리)
 
 
 # ---- 공동 약속 (친구 9장): 만든 사람이 시각 · 장소를 고치면 다른 참여자의 알람도 다시 계산하고 알림, 지우면 취소 알림 ----
@@ -1382,7 +1387,7 @@ FAR = {"lat": 37.4, "lng": 127.1}
 
 
 def with_group_push(env: Env) -> None:
-    """DB 함수 plan_group_push 흉내 — 보낸 사람이 그 약속을 만든 사람(비었으면 참여자)이고 아직 안 지난 약속일 때만 OK, 받는 사람 = 약속 참여자 − 보낸 사람"""
+    """DB 함수 plan_group_push 흉내 — 보낸 사람이 그 그룹에 참여 중이고 아직 안 지난 약속일 때만 OK(#619 — 만든 사람이 아니어도), 받는 사람 = 약속 참여자 − 보낸 사람"""
 
     def plan_group_push(args: dict) -> dict:
         ap = next(
@@ -1394,7 +1399,10 @@ def with_group_push(env: Env) -> None:
             for p in env.db.rows("appointment_participants")
             if p["appointment_id"] == args["p_appointment_id"]
         ]
-        mine = ap and (ap["creator_id"] == sender or (ap["creator_id"] is None and sender in participants))
+        mine = ap and any(
+            m["group_id"] == args["p_group_id"] and m["user_id"] == sender and m["invite_status"] == "JOINED"
+            for m in env.db.rows("group_members")
+        )
         # 지난 약속 = 하루 경계(내 시간대 오늘 0시 이전)
         if not ap or not mine or ms(parse_iso(ap["appointment_at"])) < day_start_ms(env.db.now):
             return {"status": "FORBIDDEN"}
@@ -1419,7 +1427,10 @@ def with_group_push(env: Env) -> None:
 
 
 def push_spy(fail: bool = False):
+    """sent = 보이는 알림만, quiet = 문구 없는 데이터 푸시(약속 변경 · 취소는 보이는 알림을 받는 참여자에게도 같이 감)"""
     sent: list[dict] = []
+    quiet: list[dict] = []
+    everything: list[dict] = []
 
     async def fetch_impl(
         url: str, *, method: str = "POST", headers: dict, body: str, timeout: float
@@ -1427,16 +1438,20 @@ def push_spy(fail: bool = False):
         if fail:
             raise RuntimeError("network down")
         body = json.loads(body)
-        sent.extend(body)
+        everything.extend(body)
+        for m in body:
+            (sent if m.get("title") else quiet).append(m)
         return httpx.Response(
             200,
-            json={"data": [{"status": "ok", "id": f"ticket-{len(sent)}-{i}"} for i, _ in enumerate(body)]},
+            json={
+                "data": [{"status": "ok", "id": f"ticket-{len(everything)}-{i}"} for i, _ in enumerate(body)]
+            },
         )
 
     async def sleep(_ms: int) -> None:
         return None
 
-    return SimpleNamespace(sent=sent, push=NotifyOptions(fetch_impl=fetch_impl, sleep=sleep))
+    return SimpleNamespace(sent=sent, quiet=quiet, push=NotifyOptions(fetch_impl=fetch_impl, sleep=sleep))
 
 
 P_A = slot()["participant"]
@@ -1702,7 +1717,7 @@ async def test_9_39_제목_중요도만_고치면_참여자_알림도_다시_계
 
 @async_test
 async def test_9_20_만든_사람이_지우면_참여자에게_취소_알림():
-    """9-20: 만든 사람이 지우면 참여자의 참여 · 알람이 사라지고 참여자에게 취소 알림(change CANCELED) — 알림이 안 가도 지우기는 끝남, 지난 약속을 지울 땐 알림 없음"""
+    """9-20: 공동 약속을 지우면 참여자의 참여 · 알람이 사라지고 취소 알림(change CANCELED) — 알림이 안 가도 지우기는 끝남, 지난 약속은 만든 사람도 못 지움(#619, 하루 경계)"""
     env, id_ = await group_case()
     spy = push_spy()
     res = await delete_appointment(ctx_for(env, A, push=spy.push), del_(id_))
@@ -1732,10 +1747,14 @@ async def test_9_20_만든_사람이_지우면_참여자에게_취소_알림():
 
     past_env, past_id = await group_case()
     spy_past = push_spy()
-    past_res = await delete_appointment(
-        ctx_for(past_env, A, now=kst("2026-10-30T10:00"), push=spy_past.push), del_(past_id)
+    await expect_http(
+        lambda: delete_appointment(
+            ctx_for(past_env, A, now=kst("2026-10-30T10:00"), push=spy_past.push), del_(past_id)
+        ),
+        "UNPROCESSABLE",
+        "PAST_APPOINTMENT",
     )
-    assert [past_res["deleted"], past_res.get("notified"), len(spy_past.sent)] == [True, None, 0]
+    assert [len(past_env.db.rows("appointments")), len(spy_past.sent)] == [1, 0]
 
     # 같은 날 이미 지난 약속(하루 경계)은 아직 '안 지난' 약속이라 취소 알림이 감
     same_env, same_id = await group_case()
@@ -1759,10 +1778,14 @@ async def test_조용한_푸시_알림을_끈_참여자에게는_데이터_푸�
     assert res["notified"] == 1
     by_user = {m["data"]["recipientUserId"]: m for m in spy.sent}
     assert by_user[B]["title"] == "캡스톤팀"
-    assert by_user["u-mute"].get("title") is None or by_user["u-mute"]["title"] == ""  # 문구 없는 데이터 푸시
-    assert by_user["u-mute"]["data"]["silent"] is True
-    assert by_user["u-mute"]["data"]["needsConfirm"] is True
+    assert "u-mute" not in by_user  # 알림을 끈 사람은 보이는 알림 없음
     assert by_user[B]["data"]["needsConfirm"] is True
+    # 문구 없는 데이터 푸시 — 알림을 끈 사람 + 보이는 알림을 받는 사람
+    quiet_by = {m["data"]["recipientUserId"]: m for m in spy.quiet}
+    assert sorted(quiet_by) == sorted([B, "u-mute"])
+    for user in (B, "u-mute"):
+        assert quiet_by[user]["data"]["silent"] is True
+        assert quiet_by[user]["data"]["needsConfirm"] is True
 
 
 @async_test
@@ -1868,7 +1891,7 @@ async def test_9_32_고치기_하루_경계():
 
 @async_test
 async def test_9_38_만든_사람이_없는_공동_약속은_참여한_사람이_고침():
-    """9-38: 만든 사람이 없는(탈퇴한) 공동 약속은 그 약속에 참여한 사람이 고침(만든 사람 칸이 비어 있어도) — 참여 안 한 그룹원은 FORBIDDEN, 알림은 고친 사람 제외 다른 참여자에게 (지우기는 X-APPT-01)"""
+    """9-38 · #619: 만든 사람이 없는(탈퇴한) 공동 약속도 그룹원이 고침 — 참여 안 한 그룹원도 고치고, 그룹 밖 사람은 NOT_FOUND, 알림은 고친 사람 제외 다른 참여자에게 (지우기는 X-APPT-01)"""
     env, id_ = await group_case([A, B, "u-c"])
     row(env.db, id_)["creator_id"] = None
     spy = push_spy()
@@ -1883,21 +1906,145 @@ async def test_9_38_만든_사람이_없는_공동_약속은_참여한_사람이
     assert all(m["data"]["recipientUserId"] != B for m in spy.sent)
     env.db.rows("group_members").append({"group_id": GROUP, "user_id": "u-d", "invite_status": "JOINED"})
     env.db.rows("profiles").append(profile_row("u-d"))
+    done = await update_appointment(ctx_for(env, "u-d"), upd(id_, {"title": "참여 안 한 사람"}, "this", True))
+    assert done["saved"]
     await expect_http(
-        lambda: update_appointment(ctx_for(env, "u-d"), upd(id_, {"title": "참여 안 한 사람"}, "this", True)),
-        "FORBIDDEN",
+        lambda: update_appointment(ctx_for(env, "u-x"), upd(id_, {"title": "그룹 밖"}, "this", True)),
+        "NOT_FOUND",
+    )
+
+
+class _ZeroRowUpdates:
+    """약속 행 쓰기를 처음 ok번만 통과시키고 그 뒤로는 0행(RLS가 막거나 그사이 지워진 것처럼)으로 만드는 RLS 껍데기.
+    before_write(n) = n번째 약속 쓰기 바로 앞에 부름 (그사이 다른 사람이 고친 것을 흉내)"""
+
+    def __init__(self, db, ok: int = 99, before_write=None) -> None:
+        self.db, self.ok, self.before_write, self.n = db, ok, before_write, 0
+
+    def from_(self, table: str):
+        query = self.db.from_(table)
+        if table != "appointments":
+            return query
+        update = query.update
+
+        def counted(patch):
+            self.n += 1
+            if self.before_write:
+                self.before_write(self.n)
+            built = update(patch)
+            return built if self.n <= self.ok else built.in_("appointment_id", [])
+
+        query.update = counted
+        return query
+
+    def rpc(self, name, args=None):
+        return self.db.rpc(name, args)
+
+
+def _state_of(db: FakeDb) -> str:
+    """참여 칸 · 알람의 비교용 모습 (다시 넣은 행은 칸 순서가 달라질 수 있어 칸을 골라 정렬)"""
+    return json.dumps(
+        [
+            sorted(
+                [
+                    str(r.get(k))
+                    for k in ("participant_id", "est_travel_minutes", "travel_source", "prepare_minutes")
+                ]
+                for r in db.rows("appointment_participants")
+            ),
+            sorted(
+                [
+                    str(r.get(k))
+                    for k in ("alarm_id", "user_id", "alarm_type", "scheduled_at", "is_enabled", "intensity")
+                ]
+                for r in db.rows("alarms")
+            ),
+        ]
     )
 
 
 @async_test
+async def test_619_약속_행_쓰기가_실패하면_아무_알람도_안_바뀜():
+    """권한 확인에서 막힘(알람 쓰기 전) · 확인은 통과했는데 실제 쓰기가 실패(쓴 알람을 되돌림) 둘 다, 알림도 없음. 막힘 없이 다시 보내면 끝남"""
+    for ok in (0, 1):
+        env, id_ = await group_case([A, B, "u-c"])
+        before = _state_of(env.db)
+        spy = push_spy()
+        ctx = ctx_for(env, B, kakao=fake_kakao().lookup, push=spy.push)
+        broken = replace(ctx, user_db=_ZeroRowUpdates(ctx.user_db, ok))
+        await expect_http(
+            lambda broken=broken, id_=id_: update_appointment(
+                broken, upd(id_, {"at": kst("2026-10-29T08:30")}, "this", True)
+            ),
+            "NOT_FOUND",
+        )
+        assert _state_of(env.db) == before, ok
+        assert len(spy.sent) == 0
+        a_before = times(env.db, id_, A)
+        done = await update_appointment(ctx, upd(id_, {"at": kst("2026-10-29T08:30")}, "this", True))
+        assert done["saved"]
+        assert times(env.db, id_, A) == [t - mins(30) for t in a_before]
+
+
+@async_test
+async def test_619_두_그룹원이_동시에_고치면_늦게_쓴_쪽은_conflict():
+    """먼저 고친 약속을 덮지 않고, 늦은 쪽이 쓴 알람은 되돌림"""
+    env, id_ = await group_case([A, B, "u-c"])
+    ctx = ctx_for(env, B, kakao=fake_kakao().lookup, push=push_spy().push)
+
+    def other_edit(n: int) -> None:
+        if n == 2:  # B가 확인한 뒤 · 쓰기 전에 A가 10:00으로 고침
+            row(env.db, id_)["appointment_at"] = iso("2026-10-29T10:00")
+
+    racing = replace(ctx, user_db=_ZeroRowUpdates(ctx.user_db, before_write=other_edit))
+    before = _state_of(env.db)
+    await expect_http(
+        lambda: update_appointment(racing, upd(id_, {"at": kst("2026-10-29T08:30")}, "this", True)),
+        "CONFLICT",
+    )
+    assert hm(row(env.db, id_)["appointment_at"]) == "10:00"
+    assert _state_of(env.db) == before
+
+
+@async_test
+async def test_장소_미확정_일정은_장소가_정해질_때까지_알람을_계산하지_않음():
+    """시각만 고치면 길찾기 없이 저장. 장소를 정하면 이동시간만 저장하고 알람은 만들지 않음(알람 설정에서 확인하라고 알림)"""
+    env = setup()
+    saved = await commit_place_pending(
+        CommitCtx(user_id=A, user_db=env.db, service=env.db, now=MON_10),
+        appointment=PlacePendingInput(title="캡스톤 회의", at=kst("2026-10-27T13:00"), importance="NORMAL"),
+    )
+    id_ = saved["appointment_id"]
+    kakao = fake_kakao(25)
+    moved = await update_appointment(
+        ctx_for(env, A, kakao=kakao.lookup), upd(id_, {"at": kst("2026-10-27T15:00")})
+    )
+    assert [moved["saved"], hm(row(env.db, id_)["appointment_at"]), len(alarms_of(env.db, id_, A))] == [
+        True,
+        "15:00",
+        0,
+    ]
+    assert participant_of(env.db, id_, A).get("est_travel_minutes") is None
+    placed = await update_appointment(
+        ctx_for(env, A, kakao=kakao.lookup),
+        upd(id_, {"destination": {"name": "세종대학교", **SCHOOL}}),
+    )
+    part = participant_of(env.db, id_, A)
+    assert [part["est_travel_minutes"], part["travel_source"], len(alarms_of(env.db, id_, A))] == [
+        25,
+        "API",
+        0,
+    ]
+    assert [w["code"] for w in placed["warnings"]] == ["PLACE_SET_ALARMS_PENDING"]
+
+
+@async_test
 async def test_x_appt_01_만든_사람이_없는_공동_약속은_참여한_사람이_지움():
-    """X-APPT-01: 만든 사람이 없는(탈퇴한) 공동 약속은 그 약속에 참여한 사람이 지움 — 참여 안 한 그룹원은 FORBIDDEN, 지우면 약속 · 참여 · 알람이 사라지고 지운 사람 빼고 취소 알림, 만든 사람이 있는 약속은 참여자가 못 지움"""
+    """X-APPT-01 · #619: 만든 사람이 없는(탈퇴한) 공동 약속은 그룹원이 지움 — 그룹 밖 사람은 NOT_FOUND, 지우면 약속 · 참여 · 알람이 사라지고 지운 사람 빼고 취소 알림, 만든 사람이 있는 약속도 참여자가 지움"""
     env, id_ = await group_case([A, B, "u-c"])
     row(env.db, id_)["creator_id"] = None
-    env.db.rows("group_members").append({"group_id": GROUP, "user_id": "u-d", "invite_status": "JOINED"})
-    await expect_http(
-        lambda: delete_appointment(ctx_for(env, "u-d"), del_(id_)), "FORBIDDEN"
-    )  # 참여 안 한 그룹원
+    # 그룹 밖 사람 — 안 보여서 건드릴 것이 없음
+    assert (await delete_appointment(ctx_for(env, "u-x"), del_(id_)))["deleted"] is False
     assert len(env.db.rows("appointments")) == 1
     spy = push_spy()
     res = await delete_appointment(ctx_for(env, B, push=spy.push), del_(id_))  # 참여자 B가 지움
@@ -1910,9 +2057,13 @@ async def test_x_appt_01_만든_사람이_없는_공동_약속은_참여한_사�
     )
     assert res["notified"] == 1  # 알림 받는 폰이 있는 다른 참여자 u-c (A는 시험 설정에 폰이 없음)
     assert [[m["data"]["change"], m["data"]["recipientUserId"]] for m in spy.sent] == [["CANCELED", "u-c"]]
-    alive_env, alive_id = await group_case([A, B])  # 만든 사람이 있는 약속은 참여자가 못 지움 (9-18 · 9-31)
-    await expect_http(lambda: delete_appointment(ctx_for(alive_env, B), del_(alive_id)), "FORBIDDEN")
-    assert len(alive_env.db.rows("appointments")) == 1
+    alive_env, alive_id = await group_case([A, B])  # 만든 사람(A)이 있는 약속도 참여자 B가 지움 (#619)
+    alive_spy = push_spy()
+    await delete_appointment(ctx_for(alive_env, B, push=alive_spy.push), del_(alive_id))
+    assert len(alive_env.db.rows("appointments")) == 0
+    assert all(
+        m["data"]["change"] == "CANCELED" for m in alive_spy.sent
+    )  # 남은 참여자(만든 사람 포함)에게 취소 알림
 
 
 @async_test
@@ -2145,7 +2296,7 @@ async def test_공동_약속_고치기에서_service는_다른_참여자의_행�
 
 @async_test
 async def test_공동_약속에서_나만_빠지기():
-    """공동 약속에서 나만 빠지기: 내 참여 · 알람만 사라지고 약속 · 만든 사람의 참여는 그대로, 만든 사람 · 공동 약속이 아닌 일정은 UNPROCESSABLE, 두 번 보내도 같은 결과"""
+    """공동 약속에서 나만 빠지기: 내 참여 · 알람만 사라지고 약속 · 만든 사람의 참여는 그대로, 만든 사람도 빠질 수 있음(#619), 공동 약속이 아닌 일정은 UNPROCESSABLE, 두 번 보내도 같은 결과"""
     env = setup([A, B])
     env.db.rows("group_members").extend(
         [
@@ -2174,9 +2325,8 @@ async def test_공동_약속에서_나만_빠지기():
     assert [again["left"], again["canceled_alarm_ids"]] == [True, []]
     assert snap(env.db) == saved
 
-    await expect_http(
-        lambda: leave_shared_appointment(ctx_for(env, A), leave(id_)), "UNPROCESSABLE", "CREATOR_CANNOT_LEAVE"
-    )
+    assert (await leave_shared_appointment(ctx_for(env, A), leave(id_)))["left"]
+    assert [bool(participant_of(env.db, id_, A)), bool(row(env.db, id_))] == [False, True]
     await expect_http(
         lambda: leave_shared_appointment(ctx_for(env, A), leave(own)), "UNPROCESSABLE", "NOT_SHARED"
     )

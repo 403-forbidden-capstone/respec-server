@@ -239,7 +239,12 @@ async def test_rpc_payload_for_a_new_appointment_matches_the_spec():
             "est_travel_minutes",
             "travel_source",
             "prepare_minutes",
+            "outing_prep_minutes",
+            "outing_prep_source",
+            "outing_prep_model",
+            "prepare_value_source",
             "buffer_minutes",
+            "wake_detached",
         ]
     )
     assert a["p_alarm_updates"] == [] and a["p_alarm_removes"] == [] and a["p_before"] == []

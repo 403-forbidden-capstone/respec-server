@@ -1,4 +1,4 @@
-"""본 레포 supabase/functions/_shared/notify.ts의 서버판 (기준 b140f70) — 알림 보내기 본문 (모듈만: `notify` Edge 함수는 안 옮김, wake-check · 약속 수정이 이 모듈을 씀)
+"""본 레포 supabase/functions/_shared/notify.ts의 서버판 (기준 d5fa55cd) — 알림 보내기 본문 (모듈만: `notify` Edge 함수는 안 옮김, wake-check · 약속 수정이 이 모듈을 씀)
 
   요청: { kind, targetUserId?, groupId?, appointmentId?, alarmId? } (옛 앱이 보내던 previousAt · newAt은 읽기만 하고 안 씀 — ALARM_CHANGED의 시각은 제안 기록에서)
        한 사람에게 가는 종류(깨우기 · 알람 바뀜 · 친구 요청 · 수락)는 targetUserId, 그룹 종류(새 멤버 · 약속 변경)는 groupId(+ appointmentId)만 — 받는 사람은 서버가 고름
@@ -389,7 +389,12 @@ async def send_group_push(
         for r in rows
         if r["user_id"] in plan["recipients"]
     ]
-    # 알림을 끈 멤버 · 차단 쌍: 보이는 알림은 없어도 알람은 다시 맞춰야 하므로 문구 없는 데이터 푸시만
+    # 알림을 끈 멤버 · 차단 쌍: 보이는 알림은 없어도 알람은 다시 맞춰야 하므로 문구 없는 데이터 푸시만 (받은 폰이 알림 없이 알람을 맞춤)
+    #   약속 변경 · 취소(GROUP_APPT_CHANGED)는 보이는 알림을 받는 참여자에게도 조용한 데이터 푸시를 같이 보냄: 앱이 완전히 꺼져 있으면 보이는 알림은
+    #   알림창에만 뜰 뿐 앱 코드가 안 도는데, 데이터 푸시는 폰이 앱을 백그라운드로 깨워 알람을 다시 맞추게 함. 보이는 알림은 그대로
+    silent_ids = (
+        list(dict.fromkeys([*plan["recipients"], *quiet_ids])) if kind == "GROUP_APPT_CHANGED" else quiet_ids
+    )
     quiet: list[OutgoingMessage] = [
         {
             "to": r["token"],
@@ -404,7 +409,7 @@ async def send_group_push(
             },
         }
         for r in rows
-        if r["user_id"] in quiet_ids
+        if r["user_id"] in silent_ids
     ]
 
     shown = await deliver(service, kind, messages, owners, options) if messages else _no_tokens()

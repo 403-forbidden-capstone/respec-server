@@ -1,4 +1,4 @@
-"""본 레포 supabase/functions/_shared/requests.ts의 서버판 (기준 b140f70) — alarm-suggest · alarm-commit 요청 읽기
+"""본 레포 supabase/functions/_shared/requests.ts의 서버판 (기준 d5fa55cd) — alarm-suggest · alarm-commit 요청 읽기
 
 둘이 같은 초안 모양을 받음 — 필드 이름은 상세설계서 5장 5.4.2를 따름. 문제는 Reader에 모아 두고 부르는 쪽이 finish()로 던짐.
 
@@ -18,6 +18,7 @@ from app.shared.calc.importance import auto_importance
 from app.shared.commit_core import EditInput
 from app.shared.draft import (
     IMPORTANCES,
+    TRANSPORTS,
     UNSET,
     ParticipantFields,
     read_alarm_fields,
@@ -71,6 +72,8 @@ def _read_appointment_draft(r: Reader, *, title_required: bool) -> _Appointment:
     travel_minutes = None
     travel_source = None
     prepare_minutes = None
+    auto_prepare_snapshot_minutes = None
+    prepare_value_source = None
     if p is not None:
         participant_fields = read_participant_fields(p)
         travel_minutes = p.int("est_travel_minutes", min=0, max=600)
@@ -78,6 +81,13 @@ def _read_appointment_draft(r: Reader, *, title_required: bool) -> _Appointment:
         # ESTIMATE(직선거리 근사값)도 확인한 값으로 MANUAL (7장 7.1.2 단계 4)
         travel_source = p.one_of("travel_source", ("API", "MANUAL"))
         prepare_minutes = p.int("prepare_minutes", min=0, max=600)
+        prepare_value_source = p.one_of("prepare_value_source", ("AUTO", "MANUAL"))
+        if prepare_value_source == "AUTO":
+            if prepare_minutes is None:
+                p.problem_at("prepare_minutes", "자동 미리보기의 분 값을 함께 보내 주세요")
+            # AUTO는 저장 때 견줄 미리 보기 값 — 계산에 직접 값으로 넣지 않음
+            auto_prepare_snapshot_minutes = prepare_minutes
+            prepare_minutes = None
         if travel_minutes is not None and not travel_source:
             p.problem_at("travel_source", "est_travel_minutes와 같이 API · MANUAL 중 하나를 보내 주세요")
         if travel_source and travel_minutes is None:
@@ -98,6 +108,8 @@ def _read_appointment_draft(r: Reader, *, title_required: bool) -> _Appointment:
         travel_minutes=travel_minutes,
         travel_source=travel_source if travel_minutes is not None else None,
         prepare_minutes=prepare_minutes,
+        auto_prepare_snapshot_minutes=auto_prepare_snapshot_minutes,
+        prepare_value_source=prepare_value_source or None,
         kinds=alarm_fields.kinds,
         enabled=alarm_fields.enabled,
         manual_times=alarm_fields.manual_times,
@@ -131,10 +143,23 @@ class StandaloneInput:
     levels: dict[str, int | None] | None = None
 
 
+# 장소 미확정 일정 (AI 대화에서 장소를 확인하지 못했을 때) — 제목 · 시각만으로 일정과 내 참여 행을 만들고 알람은 만들지 않음.
+#   장소 · 이동시간을 추측하지 않으므로 기상 · 준비 · 출발은 장소를 정한 뒤 알람 설정에서 확인하고 저장. 개인 · 한 번짜리 일정만
+#   resend: 앱이 같은 본문을 응답 없이 끝난 뒤 다시 보냄(요청 키가 남아 있음) — 이때만 서버가 방금 만든 같은 일정을 찾아 돌려줌
+@dataclass
+class PlacePendingInput:
+    title: str
+    at: datetime | None
+    importance: str
+    transport: str | None = None
+    resend: bool = False
+
+
 @dataclass
 class CommitRequest:
-    """type 'APPOINTMENT': draft · appointment(새 약속이면, 없으면 draft.appointment_id의 기존 약속) · replace_existing · edits
-    type 'STANDALONE': alarm · edits"""
+    """type 'APPOINTMENT': draft · appointment(새 약속이면, 없으면 draft.appointment_id의 기존 약속) · replace_existing · edits · link_wake_alarm_id
+    type 'STANDALONE': alarm · edits
+    type 'PLACE_PENDING': place_pending · edits"""
 
     type: str
     edits: list[EditInput] = field(default_factory=list)
@@ -142,6 +167,9 @@ class CommitRequest:
     appointment: NewAppointment | None = None
     replace_existing: bool = True
     alarm: StandaloneInput | None = None
+    place_pending: PlacePendingInput | None = None
+    # 기존 약속 + 사용자가 고른 경우만: 같은 날 일정 없는 기상 알람을 이 약속의 기상 알람으로 합침 (commit.py persist_appointment)
+    link_wake_alarm_id: str | None = None
 
 
 _SCREENS = ("H03", "H05", "S01")
@@ -173,8 +201,36 @@ def _read_edits(r: Reader) -> list[EditInput]:
 
 
 def read_commit_request(r: Reader) -> CommitRequest:
-    type_ = r.one_of("type", ("APPOINTMENT", "STANDALONE")) or "APPOINTMENT"
+    type_ = r.one_of("type", ("APPOINTMENT", "STANDALONE", "PLACE_PENDING")) or "APPOINTMENT"
     edits = _read_edits(r)
+
+    if type_ == "PLACE_PENDING":
+        a = r.object("appointment", required=True)
+        if a is None:
+            return CommitRequest(type=type_, place_pending=PlacePendingInput("", None, "LOW"), edits=edits)
+        title = a.string("title", required=True, min=1, max=100)
+        at = a.date("appointment_at", required=True)
+        importance = a.one_of("importance", IMPORTANCES) or (auto_importance(title) if title else "LOW")
+        transport = a.one_of("transport_type", TRANSPORTS)
+        # 장소 · 그룹 · 반복 · 알람 칸은 받지 않음 — 보내면 VALIDATION_FAILED (모르는 칸이 조용히 버려지지 않게)
+        for key in ("destination", "group_id", "recurrence_rule"):
+            if a.has(key):
+                a.problem_at(key, "장소 미확정 일정에는 쓸 수 없어요")
+        for key in ("appointment_id", "participant", "kinds", "manual_times", "enabled"):
+            if r.has(key):
+                r.problem_at(key, "장소 미확정 일정에는 쓸 수 없어요 (알람은 장소를 정한 뒤)")
+        resend = r.bool("resend") is True
+        return CommitRequest(
+            type=type_,
+            place_pending=PlacePendingInput(
+                title=title or "",
+                at=at or None,
+                importance=importance,
+                transport=transport or None,
+                resend=resend,
+            ),
+            edits=edits,
+        )
 
     if type_ == "STANDALONE":
         # 일정 없는 알람 (D46 · Q10 B): 시각 + 반복만. 알람 종류는 기상(소리) 고정, 이름은 '알람' 고정 (F4 ②)
@@ -201,10 +257,14 @@ def read_commit_request(r: Reader) -> CommitRequest:
     # 약속 알람: 새 약속(appointment) 또는 기존 약속(appointment_id) 중 하나 — alarm-suggest와 같은 초안 모양
     read = _read_appointment_draft(r, title_required=True)
     replace = r.bool("replace_existing")
+    link_wake_alarm_id = r.uuid("link_wake_alarm_id")
+    if link_wake_alarm_id and not read.draft.appointment_id:
+        r.problem_at("link_wake_alarm_id", "기존 일정(appointment_id)에만 쓸 수 있어요")
     return CommitRequest(
         type="APPOINTMENT",
         draft=read.draft,
         appointment=read.appointment,
         replace_existing=True if replace is None else replace,
         edits=edits,
+        link_wake_alarm_id=link_wake_alarm_id or None,
     )

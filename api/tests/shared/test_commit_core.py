@@ -209,6 +209,7 @@ def test_ring_packages_only_enabled_core_field_names_time_order():
             "snoozeLimit": 3,
             "soundKey": "theme_urgent",
             "vibration": "STRONG_CONTINUOUS",
+            "voiceTone": "DIRECT",
             "departAt": ms(kst(22, 540)),
         },
         {
@@ -221,6 +222,7 @@ def test_ring_packages_only_enabled_core_field_names_time_order():
             "snoozeLimit": 3,
             "soundKey": "theme_default",
             "vibration": "SHORT_REPEAT",
+            "voiceTone": "NEUTRAL",
             "departAt": ms(kst(22, 540)),
         },
     ]

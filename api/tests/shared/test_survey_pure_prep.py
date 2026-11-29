@@ -28,11 +28,23 @@ def candidate(minutes=35):
     }
 
 
+def test_old_c1_w4_prediction_stays_above_injected_pure_candidate():
+    """본 레포 plan-core: 직접 값과 C1/W4는 순수 준비시간 후보보다 앞섬 (실제 길에서는 후보가 있으면 C1/W4를 부르지 않음)"""
+    i = base(
+        draft=PlanDraft(at=kst(22, 600), destination=dest()),
+        pure_prep_candidate=candidate(35),
+        ml_prediction={"model": "w4_mae", "minutes": 90},
+    )
+    plan = compute_plan(i, api(50))
+    assert plan.prepare_target == "WAKE_TO_DEPART"
+    assert plan.prepare["mlModel"] == "w4_mae"
+    assert plan.prepare["minutes"] == 90
+
+
 def test_pure_model_changes_only_preparation_interval():
     i = base(
         draft=PlanDraft(at=kst(22, 600), destination=dest(), before_prepare_minutes=20),
         pure_prep_candidate=candidate(35),
-        ml_prediction={"model": "w4_mae", "minutes": 90},
     )
     plan = compute_plan(i, api(50))
     assert plan.prepare_target == "PREPARE_START_TO_DEPART"

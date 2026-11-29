@@ -97,8 +97,8 @@ CASES = {
     ),
     "suggestion-generate": (
         "run_suggestion_generate",
-        {"candidates": 5, "created": 2, "skipped": 3},
-        "candidates=5 created=2 skipped=3",
+        {"candidates": 5, "created": 2, "skipped": 3, "routine": {"users": 4, "created": 1, "skipped": 0}},
+        "candidates=5 created=2 skipped=3 routine_users=4 routine_created=1 routine_skipped=0",
     ),
 }
 
@@ -182,7 +182,10 @@ def test_server_mode_end_to_end_through_postgrest(rest):
         drive(scheduler_for(rest, "suggestion-generate"), "suggestion-generate")
     finally:
         runtime.close()
-    assert [r.url.path for r in seen] == ["/rest/v1/rpc/prepare_suggestion_inputs"]
+    assert [r.url.path for r in seen] == [
+        "/rest/v1/rpc/prepare_suggestion_inputs",
+        "/rest/v1/rpc/routine_suggestion_inputs",
+    ]
     assert seen[0].headers["apikey"] == "sb_secret_test_value"
     assert json.loads(seen[0].content)["p_now"].endswith("Z")
     assert rest.success_writes() == [{"job_name": "suggestion-generate", "last_success_at": NOW.isoformat()}]

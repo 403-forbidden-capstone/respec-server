@@ -37,6 +37,8 @@ class Settings(BaseSettings):
     # alarm may use survey-proxy cross-domain pure-preparation inference.
     # Separately gated before any profile-based pure-preparation changes the
     # existing wake-to-departure scheduling. Both default to OFF.
+    # 순수 준비시간의 기록 보정(HISTORY)을 켤지 — 서버 설정 표 pure_prep_apply_* 허용과 함께일 때만 (Edge PURE_PREP_HISTORY_ENABLED)
+    pure_prep_history_enabled: bool = False
     pure_prep_apply_enabled: bool = False
     pure_prep_allowed_user_id: str | None = None
     pure_prep_survey_enabled: bool = False
