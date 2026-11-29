@@ -1,0 +1,33 @@
+# 의존성 새 판을 주 1회 PR로 알림 (완결점 2-15). 지금 알려진 취약점이 있는지는 ci.yml의 pip-audit가 PR마다 봄
+# 주의: api/uv.lock이나 deploy.yml을 바꾸는 PR은 머지하면 운영 배포가 됨 — 데모 앞뒤에는 머지하지 말 것
+# 파이썬은 "pip"가 아니라 "uv": 이 레포는 uv.lock을 쓰므로 잠금 파일까지 같이 고쳐야 CI · 이미지 빌드의 --locked가 통과함
+version: 2
+updates:
+  - package-ecosystem: "uv"
+    directory: "/api"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "Asia/Seoul"
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: "[BE] [CHORE]"
+    groups:
+      python-minor-patch: # 작은 올림은 PR 하나로 묶음. 큰 번호 올림은 따로
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "Asia/Seoul"
+    open-pull-requests-limit: 1
+    commit-message:
+      prefix: "[BE] [CHORE]"
+    groups:
+      actions:
+        patterns: ["*"]

@@ -1,4 +1,4 @@
-# PR · main push마다: 코드 모양(ruff) + 시험(pytest). 배포는 deploy.yml (AWS 세션 몫)
+# PR · main push마다: 코드 모양(ruff) + 시험(pytest) + 의존성 취약점(pip-audit). 배포는 deploy.yml (AWS 세션 몫)
 # 자동 리뷰 · 흐름 확인 · 보드 연동 워크플로는 이 레포에 안 둠 (서버_요구사항_설계 3-1절 PR 규칙)
 name: CI
 
@@ -36,3 +36,9 @@ jobs:
         run: uv run ruff format --check .
       - name: pytest
         run: uv run pytest
+      # uv.lock에 고정된 판 전부(개발 도구 포함)를 PyPI의 알려진 취약점과 맞대 봄. 하나라도 있으면 실패 (배포는 이 검사를 안 기다림)
+      # 고치기: uv lock --upgrade-package <이름> → 시험 → PR. 새 판이 아직 없으면 pip-audit에 --ignore-vuln <ID>와 이유를 적음
+      - name: pip-audit 의존성 취약점 검사
+        run: |
+          uv export --locked --all-groups --no-emit-project --format requirements.txt --output-file "$RUNNER_TEMP/requirements.txt" > /dev/null
+          uvx pip-audit@2.10.1 --requirement "$RUNNER_TEMP/requirements.txt" --require-hashes --disable-pip
