@@ -181,6 +181,7 @@ def test_full_loop_from_scheduler_agent(ops_env, make_client, signer):
     ai = next(r for r in seen if r.url.path.endswith("/ai_calls"))
     assert ai.url.params["select"] == "call_id,point,model,ok,error_code,latency_ms,attempts,created_at"
     assert str(ai.url).startswith(SUPABASE_URL)
+    assert ai.url.params["order"] == "created_at.desc,call_id.desc"  # 새 것부터
     assert all(r.extensions.get("respec_ops_skip") for r in seen)
     assert not any(r.url.path.endswith("server_route_users") for r in seen)
 

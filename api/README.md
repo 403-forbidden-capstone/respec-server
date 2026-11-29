@@ -176,7 +176,7 @@ Edge `place-search` · `place-reverse`의 서버판 — 앱이 `callEdge()`로 �
 | `instrument.py` | httpx `send` 한 곳을 감싸 바깥 호출을 이름 · ms · 결과로만 셈(쿼리 · 머리글 · 본문은 안 봄). 예측 함수 두 개는 원래 계산으로 떨어졌는지도 셈 |
 | `registry.py` · `rings.py` | 고정 크기 링 버퍼(이름 상한 40, 이름마다 2048표본) — 메모리가 안 늘어남. 오늘(한국 날짜) 호출 수 |
 | `agent.py` | scheduler 프로세스의 별도 스레드, 1분마다 api · 예측 서버 확인 · 하트비트 · 스위치 · `ai_calls` 집계 → `/ops/ingest`. 실패해도 알람 작업은 계속 |
-| `llm.py` | `ai_calls`에서 `call_id,point,model,ok,error_code,latency_ms,attempts,created_at`만. 처음 · 6시간마다 14일, 평소엔 새 줄만 |
+| `llm.py` | `ai_calls`에서 `call_id,point,model,ok,error_code,latency_ms,attempts,created_at`만. 처음 · 6시간마다 14일, 평소엔 새 줄만. 새 것부터 읽고, 3만 줄을 넘으면 최근 것만 세며 `capped` · `covered_from`으로 알림 |
 | `capacity.py` | cgroup 메모리 · `/proc/meminfo` · 디스크 |
 | `summary.py` · `settings.py` | 본문 만들기(아는 칸만 옮김) · `OPS_*` 설정 · 내부 토큰(서버 키의 HMAC) |
 

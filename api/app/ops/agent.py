@@ -59,7 +59,7 @@ class OpsAgent:
 
     # --- 읽기 ---
 
-    def _get_rows(self, table: str, params: dict[str, str]) -> list[dict[str, Any]]:
+    def _get_rows(self, table: str, params: dict[str, str | list[str]]) -> list[dict[str, Any]]:
         response = self._client.get(
             rest_url(self._settings.supabase_url, table),
             params=params,
@@ -73,13 +73,14 @@ class OpsAgent:
             raise RuntimeError("모양 이상")
         return rows
 
-    def _ai_calls_page(self, since: str) -> list[dict[str, Any]]:
+    def _ai_calls_page(self, since: str, until: str | None) -> list[dict[str, Any]]:
+        created = [f"gte.{since}"] + ([] if until is None else [f"lte.{until}"])
         return self._get_rows(
             TABLE,
             {
                 "select": COLUMNS,
-                "created_at": f"gte.{since}",
-                "order": "created_at.asc,call_id.asc",
+                "created_at": created,
+                "order": "created_at.desc,call_id.desc",
                 "limit": str(PAGE),
             },
         )
