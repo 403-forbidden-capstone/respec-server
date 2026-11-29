@@ -13,6 +13,8 @@ sys.path.insert(0, os.getcwd())
 import clean_env  # noqa: E402
 
 clean_env.scrub_process_env()  # 서버 코드(app.*)가 환경을 읽기 전에
+# 순수 준비시간 기록 보정 — Edge 쪽 functions/.env(patch_edge_expo.py)와 같은 값
+os.environ.setdefault("PURE_PREP_HISTORY_ENABLED", "1")
 
 import uvicorn  # noqa: E402
 
