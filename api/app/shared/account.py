@@ -11,7 +11,7 @@ from typing import Any
 
 from ..core.errors import AppError
 from ..core.read import Reader, js_trim, read_json
-from .auth_admin import AuthApiError
+from .auth_admin import DELETE_TIMEOUT_SECONDS, AuthApiError
 from .db import safe_db_message
 from .supabase import Db
 
@@ -42,7 +42,8 @@ def _count(value: Any) -> bool:
 
 
 async def run_account_delete(service: Db, delete_user: DeleteUser, user_id: str) -> dict[str, Any]:
-    prepared = await service.rpc("prepare_account_delete", {"p_user_id": user_id})
+    prepare = service.rpc("prepare_account_delete", {"p_user_id": user_id})
+    prepared = await prepare.timeout(DELETE_TIMEOUT_SECONDS)
     if prepared.error:
         # 권한 오류(42501)도 사용자에게는 일반 500 — 다시 해도 같은 서버 쪽 문제라 사용자가 고칠 수 없음
         log.error(

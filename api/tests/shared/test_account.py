@@ -153,6 +153,14 @@ async def test_삭제_요청은_auth_js와_같은_모양():
     assert json.loads(request.content) == {"should_soft_delete": False}
     assert request.headers["apikey"] == "sb_secret_x"
     assert request.headers["authorization"] == "Bearer sb_secret_x"
+    assert request.extensions["timeout"]["read"] == 20.0  # 공용 3초가 아님
+
+
+@async_test
+async def test_계정_정리_DB_함수도_오래_기다림():
+    db = service_with()
+    await run_account_delete(db, deleter(), ME)
+    assert db.rpc_calls[0]["timeout"] == 20.0
 
 
 @async_test

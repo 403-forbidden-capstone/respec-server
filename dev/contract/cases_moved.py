@@ -143,8 +143,27 @@ def account(name: str, body: object | None, setup: str = "", then: list | None =
     )
 
 
+def make_d_logged_out(env: Env) -> None:
+    """D로 로그인한 뒤 모든 로그인을 끝냄 — 토큰은 서명 · 만료로는 아직 멀쩡함"""
+    make_d(env)
+    headers = {"apikey": env.anon, "Authorization": f"Bearer {env.tokens['D']}"}
+    status, body, _ = http("POST", f"{AUTH_BASE}/logout?scope=global", headers=headers)
+    if status not in (200, 204):
+        raise RuntimeError(f"로그아웃 실패({status}): {str(body)[:200]}")
+
+
 def account_cases() -> list[Case]:
     return [
+        Case(
+            "account/로그아웃한 토큰 → 401 · 아무것도 안 지움",
+            "account-delete",
+            "D",
+            None,
+            setup=D_PROFILE + d_data(),
+            dump=("profiles", "friends"),
+            probes=D_PROBES,
+            prepare=make_d_logged_out,
+        ),
         account("본문 없음 · 개인 일정 · 모임 정리 뒤 삭제", None, d_data()),
         account("빈 객체 본문", {}, d_data()),
         account("내 userId를 같이 보냄", {"userId": D}, d_data()),
@@ -296,6 +315,15 @@ def device_cases() -> list[Case]:
     )
     return [
         device("발급", issue()),
+        Case(
+            "device/로그아웃한 토큰으로 발급 → 401",
+            "briefing-device",
+            "D",
+            issue(),
+            setup=D_PROFILE,
+            dump=("briefing_devices",),
+            prepare=make_d_logged_out,
+        ),
         device("같은 기기 다시 발급(한 줄)", issue(), then=[again]),
         device("다른 기기 두 대", issue(), then=[("briefing-device", "A", issue(DEVICE2))]),
         device("발급 뒤 폐기", issue(), then=[("briefing-device", "A", revoke())]),

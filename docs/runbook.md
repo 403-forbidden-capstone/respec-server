@@ -249,7 +249,7 @@ select jobid, jobname, username, schedule, command, active from cron.job order b
 | 확인 | 방법 · 넘겨도 되는 상태 |
 |---|---|
 | shadow 대조 | `api/README.md` "Edge와 대조하는 법"대로: 같은 정시의 서버 `checked=` = Edge 응답 `checked`(±1은 이유를 적음), 0이 아닌 정시가 하나 이상, `회차 놓침` · `shadow 실패` · `shadow 예외` 로그 없음. 로그: `sudo docker logs --since 24h respec-scheduler-1 2>&1 \| grep "job=wake-check"` |
-| 푸시 설정 | `sudo /usr/local/lib/respec/check-env.sh`의 `api.env`에서 `EXPO_ACCESS_TOKEN`: Edge 비밀값 목록(대시보드 Edge Functions → Secrets, 이름만)에 있으면 서버에도 있어야 함 |
+| 푸시 설정 | Edge 비밀값 목록(대시보드 Edge Functions → Secrets, 이름만)에 `EXPO_ACCESS_TOKEN`이 있으면 서버에도 있어야 함: `sudo grep -c '^EXPO_ACCESS_TOKEN=.' /srv/respec/api.env`가 `1`(값은 안 찍힘) |
 | 기록 · 푸시가 Edge와 같음 | shadow는 후보 수만 견줌. 기록 · 푸시는 계약 시험(`dev/contract` `wake` 그룹), 15분 뒤 푸시 영수증 확인은 단위 시험만 |
 
 넘기기(SQL 편집기, 되돌리기는 `'shadow'`):

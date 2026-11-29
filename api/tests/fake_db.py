@@ -225,6 +225,10 @@ class FakeRpc:
         self._name = name
         self._args = args
 
+    def timeout(self, seconds: float) -> "FakeRpc":
+        self._db.rpc_calls[-1]["timeout"] = seconds
+        return self
+
     async def _run(self) -> Result:
         handler = self._db.rpc_handlers.get(self._name)
         if handler is None:

@@ -1,4 +1,4 @@
-"""본 레포 supabase/functions/_shared/notify.ts의 서버판 (기준 d5fa55cd) — 알림 보내기 본문 (모듈만: `notify` Edge 함수는 안 옮김, wake-check · 약속 수정이 이 모듈을 씀)
+"""본 레포 supabase/functions/_shared/notify.ts의 서버판 (기준 d5fa55cd) — 알림 보내기 본문 (`POST /fn/notify` · wake-check · 약속 수정이 이 모듈을 씀)
 
   요청: { kind, targetUserId?, groupId?, appointmentId?, alarmId? } (옛 앱이 보내던 previousAt · newAt은 읽기만 하고 안 씀 — ALARM_CHANGED의 시각은 제안 기록에서)
        한 사람에게 가는 종류(깨우기 · 알람 바뀜 · 친구 요청 · 수락)는 targetUserId, 그룹 종류(새 멤버 · 약속 변경)는 groupId(+ appointmentId)만 — 받는 사람은 서버가 고름

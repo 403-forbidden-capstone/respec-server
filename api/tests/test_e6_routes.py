@@ -81,10 +81,11 @@ def test_본문_없이_불러도_내_계정을_지움(account):
     assert account.deleted == [USER_ID]
 
 
-def test_Auth가_거절하면_401_못_닿으면_503_남의_토큰_주인이면_401(account):
+def test_Auth가_코드로_거절하면_401_못_닿거나_코드가_없으면_503(account):
     for user, status, code in (
-        (AuthApiError("session missing", status=403), 401, "AUTH_REQUIRED"),
-        (AuthApiError("user not found", status=404), 401, "AUTH_REQUIRED"),
+        (AuthApiError("session missing", status=403, code="session_not_found"), 401, "AUTH_REQUIRED"),
+        (AuthApiError("user not found", status=404, code="user_not_found"), 401, "AUTH_REQUIRED"),
+        (AuthApiError("Invalid API key", status=401), 503, "AUTH_UNAVAILABLE"),  # 서버 열쇠가 틀림
         (AuthApiError("ConnectError"), 503, "AUTH_UNAVAILABLE"),
         (AuthApiError("boom", status=500), 503, "AUTH_UNAVAILABLE"),
         (ID, 401, "AUTH_REQUIRED"),
@@ -106,6 +107,17 @@ def test_남의_id나_깨진_본문은_지우기_전에_거절(account):
 @pytest.fixture
 def device_db(monkeypatch):
     db = FakeDb()
+    db.auth_answer = USER_ID  # briefing-device가 Auth에 물었을 때의 답 (시험이 바꿈)
+
+    class FakeAuth:
+        def __init__(self, *_a) -> None:
+            pass
+
+        async def get_user(self, _token, _anon):
+            return db.auth_answer
+
+    monkeypatch.setattr(briefing_device, "AuthAdmin", FakeAuth)
+    monkeypatch.setattr(briefing_device, "anon_key", lambda: "anon")
     db.rows("profiles").append({"user_id": USER_ID, "timezone": "Asia/Seoul"})
     db.rows("alarms").append({"alarm_id": ID, "user_id": USER_ID, "alarm_type": "PREPARE"})
     monkeypatch.setattr(briefing_device, "create_service_client", lambda: db)
@@ -142,6 +154,15 @@ def test_기기_길은_로그인_토큰을_안_받고_키_확인이_본문보다
             client.post("/fn/alarm-events-device", content=b"not json", headers=headers), 401, "AUTH_REQUIRED"
         )
     assert device_db.rows("alarm_events") == []
+
+
+def test_로그아웃한_토큰으로는_키를_안_내줌(client, signer, device_db):
+    device_db.auth_answer = AuthApiError("Session not found", status=403, code="session_not_found")
+    body = {"action": "issue", "device_id": ID}
+    error_of(
+        client.post("/fn/briefing-device", json=body, headers=bearer(signer.token())), 401, "AUTH_REQUIRED"
+    )
+    assert device_db.rows("briefing_devices") == []
 
 
 def test_action이_다르면_400(client, signer, device_db):

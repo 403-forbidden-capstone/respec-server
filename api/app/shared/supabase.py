@@ -115,6 +115,7 @@ class Query:
         self._prefer: list[str] = []
         self._accept: str | None = None
         self._maybe_single = False
+        self._timeout: float | None = None  # None = 공용 클라이언트의 제한
 
     # --- 쿼리 만들기 (postgrest-js PostgrestQueryBuilder) ---
 
@@ -225,6 +226,11 @@ class Query:
         self._maybe_single = True
         return self
 
+    def timeout(self, seconds: float) -> Self:
+        """이 요청만 기다리는 시간을 바꿈 (서버 전용) — 공용 제한(HTTP_TIMEOUT_SECONDS)보다 오래 걸리는 DB 함수용"""
+        self._timeout = seconds
+        return self
+
     # --- 보내기 ---
 
     def _headers(self) -> dict[str, str]:
@@ -244,6 +250,7 @@ class Query:
             if self._body is not None and self._method not in ("GET", "HEAD")
             else None
         )
+        wait = {} if self._timeout is None else {"timeout": self._timeout}
         try:
             response = await _http().request(
                 self._method,
@@ -251,6 +258,7 @@ class Query:
                 params=self._params,
                 headers=self._headers(),
                 content=content,
+                **wait,
             )
         except httpx.HTTPError as exc:
             # supabase-js: 네트워크 실패도 예외가 아니라 error로
