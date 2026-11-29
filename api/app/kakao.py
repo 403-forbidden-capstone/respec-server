@@ -2,6 +2,7 @@
 
 인증은 `Authorization: KakaoAK {REST API 키}`. 응답은 저장 · 재사용하지 않음 (카카오 약관) — 아무것도 기억하지 않고 돌려주기만 함.
 좌표 · 검색어는 URL 쿼리로만 나가고 로그 · 오류 글에는 안 남김 (httpx 로그는 WARNING 이상만 — main.py).
+안전장치(core/safety): 호출마다 4초(요청 마감이 더 짧으면 남은 시간) · 429 · 5xx · 연결 끊김은 한 번 더 · 주소별 차단기 · 카카오 전체 동시 4(줄 20).
 """
 
 import asyncio
@@ -11,6 +12,7 @@ from typing import Any
 
 import httpx
 
+from .core import safety
 from .kakao_parse import (
     Place,
     asks_for_station,
@@ -23,21 +25,31 @@ from .kakao_parse import (
     rank_places,
 )
 
-KAKAO_TIMEOUT_SECONDS = 4.0  # 설계 7.1.2 "타임아웃 4초"
+KAKAO_TIMEOUT_SECONDS = safety.config.KAKAO.timeout  # 설계 7.1.2 "타임아웃 4초"
 
 LOCAL_KEYWORD_URL = "https://dapi.kakao.com/v2/local/search/keyword.json"
 COORD2ADDRESS_URL = "https://dapi.kakao.com/v2/local/geo/coord2address.json"
-
-SUBWAY_CATEGORY = "SW8"  # 카카오 카테고리 그룹 코드: 지하철역
-SUBWAY_FIRST_SIZE = 5
 
 TRANSIT_URL = "https://dapi.kakao.com/v2/routing/publictraffic"
 WALK_URL = "https://dapi.kakao.com/v2/routing/walk"
 CAR_URL = "https://apis-navi.kakaomobility.com/v1/directions"
 
+# 차단기 · 지표 이름은 주소마다 (ops/instrument.py와 같은 이름) — 길찾기 하루 한도가 다 돼도 장소 검색은 안 막힘
+CALL_NAMES = {
+    LOCAL_KEYWORD_URL: "kakao_search",
+    COORD2ADDRESS_URL: "kakao_address",
+    TRANSIT_URL: "kakao_transit",
+    WALK_URL: "kakao_walk",
+    CAR_URL: "kakao_car",
+}
+
+SUBWAY_CATEGORY = "SW8"  # 카카오 카테고리 그룹 코드: 지하철역
+SUBWAY_FIRST_SIZE = 5
+
 
 class KakaoError(Exception):
-    """kind: TIMEOUT · AUTH · RATE_LIMIT · NO_ROUTE · HTTP · BAD_RESPONSE. 메시지에는 좌표 · 검색어를 안 넣음"""
+    """kind: TIMEOUT · AUTH · RATE_LIMIT · NO_ROUTE · HTTP · BAD_RESPONSE · CIRCUIT_OPEN(차단기) · OVERLOADED(몰림).
+    메시지에는 좌표 · 검색어를 안 넣음"""
 
     def __init__(self, kind: str, status: int | None = None, message: str | None = None) -> None:
         super().__init__(message or kind)
@@ -47,10 +59,18 @@ class KakaoError(Exception):
 
 async def _get_json(client: httpx.AsyncClient, url: str, params: dict[str, str], key: str) -> Any:
     try:
-        response = await client.get(
-            url, params=params, headers={"Authorization": f"KakaoAK {key}"}, timeout=KAKAO_TIMEOUT_SECONDS
+        response = await safety.call(
+            safety.config.KAKAO,
+            CALL_NAMES[url],
+            lambda seconds: client.get(
+                url, params=params, headers={"Authorization": f"KakaoAK {key}"}, timeout=seconds
+            ),
         )
-    except httpx.TimeoutException:
+    except safety.CircuitOpen:
+        raise KakaoError("CIRCUIT_OPEN") from None
+    except safety.Overloaded:
+        raise KakaoError("OVERLOADED") from None
+    except (httpx.TimeoutException, TimeoutError):
         raise KakaoError("TIMEOUT") from None
     except (httpx.HTTPError, httpx.InvalidURL, UnicodeError):
         # UnicodeError: 키 · 검색어를 헤더 · URL로 못 만들 때(Edge는 fetch TypeError → 502). 메시지에 값이 있을 수 있어 안 이음(from None)

@@ -13,6 +13,8 @@ await 한 결과는 Result(data, error, count) — DB 오류여도 예외를 안
     쓰기는 object+json으로 받고 "0 rows" 오류는 오류 없음 + None
   · rpc → POST `/rest/v1/rpc/<이름>` 본문 = 인자 JSON
 네트워크 실패는 예외 대신 error(`{"message": "ConnectError: …", "code": ""}`)로 돌려줌 (supabase-js와 같음).
+안전장치(core/safety): 읽기(GET · HEAD)만 전체 3초(요청 마감이 더 짧으면 남은 시간) · 429 · 5xx · 연결 끊김은 한 번 더.
+  쓰기(insert · update · delete · rpc)는 다시 하지 않고 도중에 끊지도 않음(저장됐는데 실패로 답하지 않게) — 시간 제한은 httpx 기본(3초)만.
 토큰 · 키는 로그 · 오류에 안 넣음.
 """
 
@@ -25,6 +27,7 @@ from typing import Any, Self
 
 import httpx
 
+from ..core import safety
 from ..core.config import Settings
 from ..core.supabase import rest_headers, rest_url
 from .env import anon_key, configure_env, get_settings, service_key, supabase_url
@@ -238,21 +241,33 @@ class Query:
             headers["Accept"] = self._accept
         return headers
 
+    async def _send(self, content: bytes | None, **limits: Any) -> httpx.Response:
+        return await _http().request(
+            self._method,
+            rest_url(self._db.base_url, self._path),
+            params=self._params,
+            headers=self._headers(),
+            content=content,
+            **limits,
+        )
+
     async def _execute(self) -> Result:
+        read = self._method in ("GET", "HEAD")
         content = (
             js_json(self._body).encode("utf-8")  # supabase-js는 JSON.stringify — NaN · Infinity는 null
-            if self._body is not None and self._method not in ("GET", "HEAD")
+            if self._body is not None and not read
             else None
         )
         try:
-            response = await _http().request(
-                self._method,
-                rest_url(self._db.base_url, self._path),
-                params=self._params,
-                headers=self._headers(),
-                content=content,
-            )
-        except httpx.HTTPError as exc:
+            if read:
+                response = await safety.call(
+                    safety.config.DB_READ, "db", lambda seconds: self._send(content, timeout=seconds)
+                )
+            else:
+                # rpc는 읽기 함수여도 POST라 쓰기로 봄(보수적) — 이 요청의 뒤 호출에는 요청 마감을 적용하지 않음
+                safety.mark_write()
+                response = await self._send(content)
+        except (httpx.HTTPError, TimeoutError) as exc:
             # supabase-js: 네트워크 실패도 예외가 아니라 error로
             return Result(
                 error={"message": f"{type(exc).__name__}: {exc}", "details": "", "hint": "", "code": ""}

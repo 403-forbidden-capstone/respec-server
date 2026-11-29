@@ -2,10 +2,10 @@
 
 실험 기능이고 기본은 꺼짐. 켜는 조건 6가지(plan.py `_optional_ml_prediction`): 기능 플래그 · 이 계획이 허용 · 사용자 UUID 허용 목록 ·
 URL · 토큰 · 검증된 프로필(서버 전용 표). 어느 하나라도 어긋나거나 호출이 실패하면 None → 원래 P80 계산으로.
+안전장치(core/safety): 1.5초(요청 마감이 더 짧으면 남은 시간) · 다시 하지 않음 · 차단기 · 동시 2(줄 20). 막혀도 None → P80.
 MlPrediction · MlRequest · MlProfile은 JSON 모양이라 dict(TypedDict) — 키 이름은 원본 그대로.
 """
 
-import asyncio
 import json
 import math
 import re
@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from ..core import safety
 from ..core.read import js_trim
 from ..kakao_parse import out_number
 from .js import ms, parse_iso
@@ -46,7 +47,7 @@ class MlConfig(TypedDict):
     timeoutMs: NotRequired[int | float | None]
 
 
-ML_TIMEOUT_DEFAULT_MS = 1500  # 시간 제한 1,500ms (원본 기본값)
+ML_TIMEOUT_DEFAULT_MS = int(safety.config.PREDICT.timeout * 1000)  # 시간 제한 1,500ms (원본 기본값)
 # 예측 서버를 HTTPS 없이 부를 수 있는 호스트. 점 없는 이름 전부가 아니라 아래 이름만 (본 레포 Edge 검사에는 prepare-ml 없음 — Edge는 HTTPS만 씀)
 PLAIN_HTTP_HOSTS = ("localhost", "127.0.0.1", "host.docker.internal", "prepare-ml")
 
@@ -205,12 +206,14 @@ async def request_ml_prediction(
     configured = config.get("timeoutMs")
     timeout_ms = max(100, min(5000, ML_TIMEOUT_DEFAULT_MS if configured is None else configured))
 
-    async def call() -> MlPrediction | None:
-        response = await client.post(
+    async def post(_seconds: float) -> httpx.Response:
+        return await client.post(
             (url[:-1] if url.endswith("/") else url) + "/predict",
             headers={"Content-Type": "application/json", "x-api-key": token},
             content=json.dumps(request, ensure_ascii=False, separators=(",", ":")),
         )
+
+    def read(response: httpx.Response) -> MlPrediction | None:
         if not response.is_success:
             return None
         body = response.json()
@@ -229,6 +232,6 @@ async def request_ml_prediction(
 
     try:
         # 요청 전체(응답 읽기까지)에 시간 제한 — 원본의 AbortController와 같음
-        return await asyncio.wait_for(call(), timeout_ms / 1000)
+        return read(await safety.call(safety.config.PREDICT, "predict", post, timeout=timeout_ms / 1000))
     except Exception:
         return None  # Optional model: callers preserve the existing prepare-time calculation.

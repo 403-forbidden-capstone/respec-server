@@ -7,7 +7,6 @@ Failures preserve the user's pure-prep preference (or legacy when absent).
 
 from __future__ import annotations
 
-import asyncio
 import math
 import re
 from datetime import datetime
@@ -15,6 +14,7 @@ from typing import Any
 
 import httpx
 
+from ..core import safety
 from .prepare_ml import approved_ml_profile, calendar_features, previous_date_key
 from .server_settings import predict_settings
 from .supabase import create_service_client
@@ -73,13 +73,14 @@ async def request_v2(client: httpx.AsyncClient, endpoint: str, token: str, reque
     ):
         return None
     try:
-
-        async def call():
-            return await client.post(
+        # core/safety: 1.5초 · 다시 하지 않음 · C1/W4와 같은 예측 차단기 · 동시 수 — 막히면 아래 except로 None
+        response = await safety.call(
+            safety.config.PREDICT,
+            "predict",
+            lambda _seconds: client.post(
                 endpoint.rstrip("/") + "/predict", json=request, headers={"x-api-key": token}
-            )
-
-        response = await asyncio.wait_for(call(), 1.5)
+            ),
+        )
         if response.status_code != 200:
             return None
         data = response.json()

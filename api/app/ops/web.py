@@ -12,6 +12,7 @@ import time
 from fastapi import APIRouter, FastAPI, Request, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from ..core import safety
 from ..core.auth import require_user
 from ..core.config import Settings
 from ..core.errors import AppError
@@ -92,6 +93,7 @@ async def ops_summary(request: Request) -> EdgeJSONResponse:
         registry=state.ops_registry,
         reports=state.ops_reports,
         own_capacity=capacity.snapshot(),
+        own_safety=safety.registry().snapshot(),
     )
     return EdgeJSONResponse(body, headers={"Cache-Control": "no-store"})
 
