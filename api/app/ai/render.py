@@ -225,15 +225,14 @@ def render(template: str, variables: dict[str, Any]) -> str:
 
 
 def template_paths(template: str) -> list[tuple[str, frozenset[tuple[str, bool]]]]:
-    """(쓰는 이름, 그 자리를 감싼 구간들의 (이름, 뒤집힘)) — 구간 안에서만 있는 변수를 밖에서 쓰는지 가릴 때 ('.' 제외)"""
+    """(쓰는 이름, 그 자리를 감싼 구간들의 (이름, 뒤집힘)) — 구간 안에서만 있는 변수를 밖에서 쓰는지 가릴 때. '.'도 담음"""
     found: list[tuple[str, frozenset[tuple[str, bool]]]] = []
 
     def walk(nodes: list[Any], inside: frozenset[tuple[str, bool]]) -> None:
         for node in nodes:
             if isinstance(node, _Text):
                 continue
-            if node.name != ".":
-                found.append((node.name, inside))
+            found.append((node.name, inside))
             if isinstance(node, _Section):
                 walk(node.children, inside | {(node.name, node.inverted)})
 

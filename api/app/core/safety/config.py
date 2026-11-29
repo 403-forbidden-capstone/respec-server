@@ -92,6 +92,7 @@ PROMPT_RETRY_SECONDS = 10.0  # 표를 못 읽은 뒤 다시 시도하기까지
 PROMPT_FIRST_WAIT_SECONDS = 2.0  # 프로세스의 첫 읽기만 요청이 이만큼 기다림
 PROMPT_MAX_BYTES = 200_000
 PROMPT_HISTORY = 30  # /ops/summary에 보이는 바뀐 기록 수
+PROMPT_MAX_SECTIONS = 20  # 템플릿의 구간({{#…}} · {{^…}}) 수 상한 — 깊게 겹친 파일은 채우다 터짐
 
 # --- 계속 실패 (차단기) ---
 BREAKER_WINDOW_SECONDS = 60.0

@@ -10,6 +10,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from app.ai import prompt_store
 from app.ai.cost import DailyLedger
 from app.ai.gateway import LlmGateway
 from app.ai.llm_types import LlmResponse
@@ -389,6 +390,66 @@ def test_관문의_기록에_쓴_판이_남음():
     assert result.ok and (result.call.prompt_id, result.call.prompt_version) == ("T1", "v1.8")
 
 
+@pytest.mark.parametrize(
+    ("extra", "code"),
+    [
+        ("\n" + "{{#context}}" * 1500 + "x" + "{{/context}}" * 1500, "BAD_TEMPLATE"),
+        ("\n" + "{{ #context}}" * 21 + "x" + "{{/context}}" * 21, "BAD_TEMPLATE"),
+        ("\n{{.}}\n", "UNKNOWN_VARS"),
+    ],
+)
+def test_채우다_터지는_판은_받지_않고_다른_지점은_계속(extra, code):
+    world = World()
+    world.publish(t1_file(extra_user=extra))
+
+    async def go():
+        assert await world.after(0) == BUNDLED_T1
+        assert (await world.store("T3")).id == "T3"
+
+    run(go())
+    assert world.store.snapshot()["points"]["T1"]["error"] == code
+
+
+def test_검사하다_모르는_예외가_나도_이미지_판(monkeypatch):
+    def boom(*_args):
+        raise RecursionError
+
+    monkeypatch.setattr(prompt_store, "check_prompt", boom)
+    world = World()
+    world.publish(t1_file())
+
+    async def go():
+        assert await world.after(0) == BUNDLED_T1
+
+    run(go())
+    assert world.store.snapshot()["points"]["T1"]["error"] == "BAD_TEMPLATE"
+
+
+def test_핀이_바뀌면_같은_오류도_다시_적음():
+    world = World()
+
+    async def go():
+        for name in ("T1.v8", "T1.v8", "T1.v9"):
+            world.value = value_of(b"x", name=name)
+            await world.after(31)
+
+    run(go())
+    assert [e["to"] for e in world.store.snapshot()["history"]] == ["T1.v8", "T1.v9"]
+
+
+def test_요약은_새로_읽은_것을_기다려_보여_줌():
+    world = World()
+
+    async def go():
+        await world.after(0)
+        world.publish(t1_file())
+        world.now += 31
+        await world.store.ensure_fresh(wait=True)
+        assert world.store.snapshot()["points"]["T1"]["name"] == "T1.v1.8"
+
+    run(go())
+
+
 # --- 표 · 받기 · 요약 ---
 
 
@@ -433,6 +494,10 @@ def test_파일_받기는_공개_주소만_열쇠_없이():
 def test_파일_받기_실패():
     go, seen = download_with(lambda _: httpx.Response(404))
     with pytest.raises(PromptError, match="HTTP_404"):
+        run(go())
+    assert len(seen) == 1
+    go, seen = download_with(lambda _: httpx.Response(200, content=b"x" * (config.PROMPT_MAX_BYTES + 1)))
+    with pytest.raises(PromptError, match="TOO_LARGE"):
         run(go())
     assert len(seen) == 1
     go, seen = download_with(lambda _: httpx.Response(302, headers={"location": "https://example.com"}))
@@ -495,7 +560,8 @@ def test_prompt_pin은_커밋의_파일로_SQL을_만들고_안_받는_판은_�
     )
     assert done.returncode == 0, done.stderr
     assert hashlib.sha256(t1_file()).hexdigest() in done.stdout
-    assert "where key = 'ai_prompt_active';" in done.stdout and "원격 브랜치에 없음" in done.stdout
+    assert "where key = 'ai_prompt_active'\nreturning key, value;" in done.stdout.replace("\r\n", "\n")
+    assert "원격 브랜치에 없음" in done.stdout
     bad = pin_tool(
         "--main-repo", str(tmp_path), "--point", "T1", "--name", "T1.v1.9", "--ref", "HEAD", cwd=tmp_path
     )

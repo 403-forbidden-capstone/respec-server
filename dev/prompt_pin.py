@@ -29,12 +29,19 @@ def git(repo: Path, *args: str) -> bytes:
     return done.stdout
 
 
+# 0줄이면 본 레포 마이그레이션이 아직 안 들어간 것 — 조용히 지나가지 않게 바뀐 줄을 보여 줌
+_RETURNING = (
+    "returning key, value;  -- 한 줄이 안 나오면 본 레포 마이그레이션(ai_prompt_active 키)이 아직 없음"
+)
+
+
 def reset_sql(point: str) -> str:
     return (
         f"-- {point}: 이미지에 든 판으로\n"
         "update public.server_settings\n"
         f"   set value = case when value = '' then '' else coalesce(nullif((value::jsonb - '{point}')::text, '{{}}'), '') end\n"
-        f" where key = '{SETTING_KEY}';"
+        f" where key = '{SETTING_KEY}'\n"
+        f"{_RETURNING}"
     )
 
 
@@ -44,7 +51,8 @@ def pin_sql(point: str, pin: dict) -> str:
         f"-- {point}: {pin['name']} (다른 지점의 값은 그대로)\n"
         "update public.server_settings\n"
         f"   set value = (coalesce(nullif(value, ''), '{{}}')::jsonb || '{patch}'::jsonb)::text\n"
-        f" where key = '{SETTING_KEY}';"
+        f" where key = '{SETTING_KEY}'\n"
+        f"{_RETURNING}"
     )
 
 

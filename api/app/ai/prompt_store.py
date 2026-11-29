@@ -45,6 +45,7 @@ PROMPT_DIR = "docs/ai-lab/prompts"
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _NAME_TAIL = r"\.v[0-9][A-Za-z0-9._-]{0,40}"
+_SECTION_TAG = re.compile(r"\{\{\s*[#^]")
 
 
 class PromptError(Exception):
@@ -115,6 +116,8 @@ def check_prompt(point: str, pin: Pin, content: bytes) -> Prompt:
         raise PromptError("SCHEMA_MISMATCH")
     if not prompt.system.strip():
         raise PromptError("BAD_FILE")
+    if len(_SECTION_TAG.findall(prompt.user)) > config.PROMPT_MAX_SECTIONS:
+        raise PromptError("BAD_TEMPLATE")
     try:
         used = template_paths(prompt.user)
     except RenderError:
@@ -147,17 +150,31 @@ def prompt_url(commit: str, name: str) -> str:
     return f"{RAW_BASE}/{bundle_info()['repo']}/{commit}/{PROMPT_DIR}/{name}.md"
 
 
+@dataclass(frozen=True)
+class _Fetched:
+    status_code: int
+    headers: httpx.Headers  # safety.call이 Retry-After를 읽음
+    content: bytes
+
+
 def github_download(client: httpx.AsyncClient) -> Callable[[str, str], Awaitable[bytes]]:
-    """공개 레포의 파일 받기 — 머리글 · 열쇠 없이. 공용 httpx 클라이언트에는 기본 머리글이 없음"""
+    """공개 레포의 파일 받기 — 머리글 · 열쇠 없이(공용 httpx 클라이언트에는 기본 머리글이 없음). 상한을 넘으면 받다가 그만둠"""
 
     async def download(commit: str, name: str) -> bytes:
-        async def attempt(seconds: float) -> httpx.Response:
-            return await client.get(prompt_url(commit, name), timeout=seconds)
+        async def attempt(seconds: float) -> _Fetched:
+            async with client.stream("GET", prompt_url(commit, name), timeout=seconds) as response:
+                content = bytearray()
+                if response.status_code == 200:
+                    async for chunk in response.aiter_bytes():
+                        content += chunk
+                        if len(content) > config.PROMPT_MAX_BYTES:
+                            raise PromptError("TOO_LARGE")
+                return _Fetched(response.status_code, response.headers, bytes(content))
 
-        response = await safety.call(config.PROMPT_FETCH, "prompt_fetch", attempt, remaining=lambda: None)
-        if response.status_code != 200:
-            raise PromptError(f"HTTP_{response.status_code}")
-        return response.content
+        fetched = await safety.call(config.PROMPT_FETCH, "prompt_fetch", attempt, remaining=lambda: None)
+        if fetched.status_code != 200:
+            raise PromptError(f"HTTP_{fetched.status_code}")
+        return fetched.content
 
     return download
 
@@ -178,7 +195,7 @@ class PromptStore:
         self._clock = clock
         self._now = now
         self._active: dict[str, tuple[Pin, Prompt]] = {}  # 표를 따라 쓰는 판. 없는 지점은 이미지 판
-        self._errors: dict[str, str] = {}  # 지점 → 마지막 실패 코드
+        self._errors: dict[str, tuple[str, Pin | None]] = {}  # 지점 → 마지막 실패 (코드, 그 핀)
         self._rejected: dict[str, tuple[Pin, str]] = {}  # 검사에 떨어진 핀 — 핀이 바뀔 때까지 다시 안 받음
         self._table_error: str | None = None
         self._history: deque[dict] = deque(maxlen=config.PROMPT_HISTORY)
@@ -191,16 +208,20 @@ class PromptStore:
         found = self._active.get(point)
         return found[1] if found else bundled_prompt(point)
 
-    async def ensure_fresh(self) -> None:
-        """때가 됐으면 뒤에서 다시 읽기 시작. 프로세스의 첫 읽기만 잠깐 기다림"""
+    async def ensure_fresh(self, *, wait: bool = False) -> None:
+        """때가 됐으면 뒤에서 다시 읽기 시작. 프로세스의 첫 읽기(또는 wait=True)만 잠깐 기다림. 읽기 실패는 던지지 않음"""
         loop = asyncio.get_running_loop()
+        started = False
         if self._clock() >= self._next_at and (self._task is None or self._task.done()):
             # 빈 context — 요청의 시간 예산이 뒤에서 도는 읽기에 따라오지 않게
             self._task = loop.create_task(self._refresh(), context=contextvars.Context())
-        if not self._first_done and self._task is not None:
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(asyncio.shield(self._task), config.PROMPT_FIRST_WAIT_SECONDS)
-            self._first_done = True
+            started = True
+        if self._task is not None and (not self._first_done or (wait and (started or not self._task.done()))):
+            try:
+                with contextlib.suppress(Exception):  # TimeoutError 포함 — 지금 판으로 답함
+                    await asyncio.wait_for(asyncio.shield(self._task), config.PROMPT_FIRST_WAIT_SECONDS)
+            finally:
+                self._first_done = True
 
     async def settle(self) -> None:
         """뒤에서 도는 읽기가 끝날 때까지 (시험 · 종료용)"""
@@ -245,7 +266,7 @@ class PromptStore:
             return
         rejected = self._rejected.get(point)
         if rejected is not None and rejected[0] == pin:
-            self._errors[point] = rejected[1]
+            self._errors[point] = (rejected[1], pin)
             return
         try:
             content = await self._download(pin.commit, pin.name)
@@ -254,9 +275,10 @@ class PromptStore:
             return
         try:
             prompt = check_prompt(point, pin, content)
-        except PromptError as exc:
-            self._rejected[point] = (pin, exc.code)
-            self._failed(point, pin, exc.code)
+        except Exception as exc:  # noqa: BLE001 — 검사하다 터지는 파일도 받지 않는 판
+            code = exc.code if isinstance(exc, PromptError) else "BAD_TEMPLATE"
+            self._rejected[point] = (pin, code)
+            self._failed(point, pin, code)
             return
         before = current[0].name if current else bundle_info()["points"][point]["name"]
         self._active[point] = (pin, prompt)
@@ -272,10 +294,10 @@ class PromptStore:
         self._note(point=point, **{"from": before}, to=after, source=source, commit=commit)
 
     def _failed(self, point: str, pin: Pin | None, code: str) -> None:
-        if self._errors.get(point) != code:  # 같은 실패를 30초마다 다시 적지 않음
+        if self._errors.get(point) != (code, pin):  # 같은 핀의 같은 실패를 30초마다 다시 적지 않음
             log.warning("프롬프트 판을 못 바꿈 point=%s code=%s", point, code)
             self._note(point=point, to=pin.name if pin else None, error=code)
-        self._errors[point] = code
+        self._errors[point] = (code, pin)
 
     def snapshot(self) -> dict:
         info = bundle_info()
@@ -293,6 +315,7 @@ class PromptStore:
                 "source": source,
                 "commit": commit,
                 "sha256": digest[:12],
-                "error": self._errors.get(point),  # 있으면 표의 판을 못 써서 위 판을 계속 쓰는 중
+                # 있으면 표의 판을 못 써서 위 판을 계속 쓰는 중
+                "error": self._errors[point][0] if point in self._errors else None,
             }
         return {"table_error": self._table_error, "points": points, "history": list(self._history)}

@@ -29,9 +29,9 @@ def create_gateway(settings: Settings, http: httpx.AsyncClient) -> LlmGateway:
 
 
 async def refresh(gateway: LlmGateway) -> None:
-    """프롬프트 판을 때가 됐으면 다시 읽음 — /ops/summary가 LLM 호출 없이도 지금 판을 보이게"""
+    """프롬프트 판을 때가 됐으면 다시 읽고 잠깐 기다림 — /ops/summary가 LLM 호출 없이도 지금 판을 보이게"""
     if isinstance(gateway.prompts, PromptStore):
-        await gateway.prompts.ensure_fresh()
+        await gateway.prompts.ensure_fresh(wait=True)
 
 
 async def close(gateway: LlmGateway) -> None:
