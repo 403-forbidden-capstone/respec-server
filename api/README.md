@@ -11,6 +11,7 @@
 | `GET /me` | 토큰 주인의 `{"id": ...}` | 필요 |
 | `POST /fn/place-search` | 장소 검색(카카오 로컬). Edge `place-search`와 같은 요청 · 응답 — 아래 "장소 함수" | 필요 |
 | `POST /fn/place-reverse` | 좌표 → 주소(카카오 로컬). Edge `place-reverse`와 같은 요청 · 응답 | 필요 |
+| `GET /ops/summary` | 운영 지표(합계 숫자만, `app/ops/`) — 아래 "운영 지표" | 팀 로그인 또는 `X-Ops-Key` |
 | `OPTIONS *` | CORS 사전 확인. 토큰 없이 204 | 없음 |
 
 `/docs` · `/redoc` · `/openapi.json`은 꺼 둠(404). 끝에 `/`를 붙인 주소(`/me/`)도 리다이렉트 없이 404.
@@ -69,6 +70,9 @@
 | `HEALTH_DEEP_CACHE_SECONDS` | 아니오 | `/health/deep` 결과 재사용 시간(초), 기본 5, **0~60만 받음**. 0은 캐시만 끔(확인은 한 번에 하나씩 순서대로 함) |
 | `LOG_LEVEL` | 아니오 | 기본 `INFO` (대소문자 무관, DEBUG · INFO · WARNING · ERROR · CRITICAL) |
 | `PREPARE_ML_URL` · `PREPARE_ML_API_TOKEN` | 아니오 | 준비시간 예측 서버 주소 · 토큰(비밀). 둘 다 있어야 예측 호출 후보가 됨. **켜기 조건 3개(켜짐 · 허용 계정 · 코드북 판)는 env가 아니라 아래 서버 설정 표** |
+| `OPS_KEY` | 아니오 | `/ops/summary`의 `X-Ops-Key`(GitHub Action용). 24글자보다 짧으면 없는 것으로 봄 |
+| `OPS_ALLOWED_USER_IDS` | 아니오 | `/ops/summary`를 로그인 토큰으로 볼 Supabase 계정 id(쉼표). 비면 로그인으로는 아무도 못 봄 |
+| `OPS_API_URL` | 아니오 | scheduler의 운영 스레드가 api를 부르는 주소. 기본 `http://api:8000`(compose 서비스 이름). compose 밖에서 둘을 직접 띄울 때만 |
 
 ## 예측 켜기 조건 — 서버 설정 표 (`app/shared/server_settings.py`, S7a · 완결점 2-3)
 
@@ -162,6 +166,21 @@ Edge `place-search` · `place-reverse`의 서버판 — 앱이 `callEdge()`로 �
 - **서버 로그 확인 (끝 칸 1-12 ④)**: 재생 뒤 서버 로그에 토큰 · 좌표 · 검색어가 0건이어야 함. 패턴은 재생 입력 목록에서 만든 것을 씀(입력이 바뀌어도 어긋나지 않게) — 환경 변수 없이 `python dev/replay_places.py --print-grep`으로 찍어, 서버(EC2)에서는 `docker logs respec-api-1 2>&1 | grep -E "<찍힌 패턴>"`(로컬은 `docker compose -f compose.local.yml logs api | grep -E …`) 결과가 비어 있어야 함. 서버 compose는 `API_TAG` 환경 변수가 필수라 `docker compose logs`를 그냥 부르면 실패할 수 있어 컨테이너 이름으로 읽음
 - 켜는 순서: ① 서버 env에 `KAKAO_REST_API_KEY` 반영 ② 재생 스크립트 통과 ③ 표에서 `place-search` · `place-reverse`를 `canary`(시험 계정만, `server_route_users`)로 — 본 레포 `supabase/README.md` "서버 전환 스위치" ④ 24시간 동안 요청 30건 이상 · 서버 5xx 0 · Edge 자동 대체 0 확인 ⑤ 안 되면 `edge`로 한 줄(`update server_routes set mode = 'edge' where kind = 'function' and name = '…'`). 끝나도 값은 `canary`로 둠(전체 전환은 2-6과 같이)
 - 켜기 전 앱 쪽 전제: canary가 서버를 부르려면 서버 주소(`EXPO_PUBLIC_API_BASE_URL`)가 든 M2 빌드 · 웹 빌드여야 함(옛 APK는 계속 Edge만 부름) · `server_route_users`의 사용자는 `profiles`에 있는 계정 · 앱은 표를 최대 5분 뒤에 반영함. ④의 "서버 5xx 0"은 nginx 접근 로그의 상태 열에서, "Edge 자동 대체 0"은 앱 로그(`__DEV__` 빌드만)에서 셈 — 재생 스크립트는 이 둘을 재지 않음
+
+## 운영 지표 (`app/ops/`)
+
+| 파일 | 하는 일 |
+|---|---|
+| `web.py` | 주소별 응답 시간 미들웨어, `GET /ops/summary`, `POST /ops/ingest`(서버 안 보고, nginx는 404) |
+| `instrument.py` | httpx `send` 한 곳을 감싸 바깥 호출을 이름 · ms · 결과로만 셈(쿼리 · 머리글 · 본문은 안 봄). 예측 함수 두 개는 원래 계산으로 떨어졌는지도 셈 |
+| `registry.py` · `rings.py` | 고정 크기 링 버퍼(이름 상한 40, 이름마다 2048표본) — 메모리가 안 늘어남. 오늘(한국 날짜) 호출 수 |
+| `agent.py` | scheduler 프로세스의 별도 스레드, 1분마다 api · 예측 서버 확인 · 하트비트 · 스위치 · `ai_calls` 집계 → `/ops/ingest`. 실패해도 알람 작업은 계속 |
+| `llm.py` | `ai_calls`에서 `call_id,point,model,ok,error_code,latency_ms,attempts,created_at`만. 처음 · 6시간마다 14일, 평소엔 새 줄만 |
+| `capacity.py` | cgroup 메모리 · `/proc/meminfo` · 디스크 |
+| `summary.py` · `settings.py` | 본문 만들기(아는 칸만 옮김) · `OPS_*` 설정 · 내부 토큰(서버 키의 HMAC) |
+
+다른 컨테이너 메모리 · 재시작 수는 호스트 타이머(`deploy/ops/`, bootstrap이 설치)가 보냄. 타이머가 없어도 나머지는 그대로 나옴.
+새 바깥 호출(예: 서버의 LLM 관문)은 코드를 안 고쳐도 `instrument.classify`가 주소로 셈 — 이름을 따로 주려면 거기에 한 줄.
 
 ## 컨테이너 (`Dockerfile`)
 

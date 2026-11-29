@@ -10,6 +10,7 @@ Re:Spec Alarm 서버(FastAPI · EC2). Supabase Edge 함수가 하던 알람 계�
 | AWS를 전부 끊는 순서 | [`docs/종료_런북.md`](docs/종료_런북.md) |
 | 팀원이 서버를 보는 길 · 공용 열쇠로 접속(Termius · 터미널) | [`docs/team-access.md`](docs/team-access.md) |
 | 서버 코드 설명(토큰 검사 · 오류 모양 · 스케줄러 · 설정 이름) | [`api/README.md`](api/README.md) |
+| 지금 느린지 · 살아 있는지 | 아래 "운영 지표" · 웹 `/ops.html` · [`status/`](status) |
 | Edge와 서버 결과 대조 시험 | [`dev/contract/README.md`](dev/contract/README.md) |
 
 설계 · 결정 기록은 본 레포(`respec-alarm-capstone`) `docs/서버_*_1112.md`.
@@ -64,6 +65,18 @@ PR 머지(main) ──(api/** · deploy/** · .env.example 변경일 때만)─�
 | 서버가 멈춤 | pg_cron이 알아서 Edge로 이어받음(최악 약 17분, 문서에는 "20분 안") | — |
 
 SQL 전문 · 확인 방법 · 이어받기 시간표 · 데모 전날 점검표는 [`docs/runbook.md`](docs/runbook.md). 서버를 새로 세우거나 끊는 일은 `deploy/server-setup.md` · `docs/종료_런북.md`.
+
+## 운영 지표 · 살아 있음
+
+`GET /ops/summary`가 합계 숫자만 줌(사용자 id · 토큰 · 요청 본문 · IP 없음): 주소별 응답 p50 · p95, 바깥 호출(카카오 하루 한도 · 푸시 · 예측 · Supabase), 예측이 원래 계산으로 떨어진 비율, 컨테이너 · 디스크 · 스왑, 하트비트 · 작업 · 스위치, LLM 지점별 14일(`ai_calls`, io · user_id · session_id는 안 읽음). 보는 곳은 웹 개발 보드의 "운영" 탭(`/ops.html`). 접근은 팀 로그인(`OPS_ALLOWED_USER_IDS`) 또는 `X-Ops-Key`(`OPS_KEY`).
+
+| 겹 | 무엇 | 주기 | 끊기면 보이는 곳 |
+|---|---|---|---|
+| 서버 안 | scheduler의 운영 스레드가 api · 예측 서버 `/health` 확인 · 호스트 타이머가 컨테이너 메모리 · 재시작 수 | 1분 | 운영 화면 "서버 안" |
+| DB 하트비트 | `server_heartbeat.alive_at`(기존) | 1분 | `/health/deep` · 운영 화면 · pg_cron이 Edge로 이어받음 |
+| 바깥 | UptimeRobot(5분) · Actions `status`(09:23 KST · 버튼)가 `status/*.json` 커밋 | 5분 · 하루 | 메일 · Actions 실패 · `status/latest.json` |
+
+지표는 서버 메모리에만 있음(고정 크기라 안 늘어남) → 배포 · 재시작하면 응답 시간과 오늘 호출 수가 0부터. 카카오 수는 서버를 거친 것만(Edge도 같은 키를 씀).
 
 ## 4. 함수별 담당
 

@@ -1,0 +1,16 @@
+# /etc/systemd/system/respec-ops-host.service — 호스트 지표를 api(/ops/ingest)로 한 번 보냄. bootstrap.sh가 설치
+# 실패(api가 내려가 있음 등)는 journalctl -u respec-ops-host 로 확인. 다음 회차에 다시 보냄
+[Unit]
+Description=Re:Spec ops metrics (container memory, disk) to api
+After=docker.service
+Wants=docker.service
+
+[Service]
+Type=oneshot
+# deploy 계정: docker 그룹이고 /srv/respec/api.env 의 주인
+User=deploy
+ExecStart=/usr/bin/python3 /usr/local/lib/respec/ops-host.py
+TimeoutStartSec=50
+Nice=10
+NoNewPrivileges=true
+PrivateTmp=true

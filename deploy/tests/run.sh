@@ -26,7 +26,8 @@ lint() {
     echo "shellcheck 가 없어 정적 분석을 건너뜀 (CI 에서는 돎)"
   fi
   # 서버(리눅스)에서 도는 파일에 CR(윈도우 줄바꿈)이 섞이면 스크립트가 깨짐
-  for f in ../*.sh ./*.sh ../*.yml ../nginx/*.conf ../../.env.example; do
+  for f in ../*.sh ./*.sh ../*.yml ../nginx/*.conf ../ops/* ../../.env.example; do
+    [[ -f $f ]] || continue
     if [[ $(tr -cd '\r' <"$f" | wc -c) -gt 0 ]]; then echo "CRLF 줄바꿈이 섞임: $f"; rc=1; fi
   done
   return $rc

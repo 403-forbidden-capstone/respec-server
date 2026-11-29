@@ -1,0 +1,49 @@
+# 서버 상태를 밖에서 받아 status/ 에 커밋 — 살아 있음 3겹의 바깥 겹 (UptimeRobot 5분과 따로)
+# 하루 1번(09:23 KST) · Actions 탭의 Run workflow. 분을 아끼려고 작업 하나, 의존성 설치 없음(표준 라이브러리 python)
+# 필요한 Secret: OPS_KEY (서버 /srv/respec/api.env 의 OPS_KEY 와 같은 값) · 선택 Variable: OPS_API_BASE (기본 https://api.respecalarm.com)
+# GITHUB_TOKEN 으로 커밋하므로 CI · 배포 워크플로는 다시 안 돎. 서버가 답하지 않으면 기록을 커밋한 뒤 실패로 끝남(실패 메일)
+name: status
+
+on:
+  schedule:
+    - cron: "23 0 * * *" # 00:23 UTC = 09:23 KST
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: status
+  cancel-in-progress: false
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: 서버 상태 받기
+        id: take
+        continue-on-error: true # 서버가 죽었어도 기록은 커밋해야 함
+        env:
+          OPS_KEY: ${{ secrets.OPS_KEY }}
+          OPS_API_BASE: ${{ vars.OPS_API_BASE }}
+        run: python3 .github/scripts/status_snapshot.py --out status
+      - name: 커밋
+        if: github.ref == 'refs/heads/main'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add status
+          if git diff --cached --quiet; then echo "바뀐 것 없음"; exit 0; fi
+          git commit -q -m "status: 서버 상태 스냅샷 $(TZ=Asia/Seoul date '+%F %H:%M')"
+          for i in 1 2 3; do
+            git pull -q --rebase origin main && git push -q origin HEAD:main && exit 0
+            sleep 5
+          done
+          exit 1
+      - name: 서버가 답하지 않았으면 실패
+        if: steps.take.outcome == 'failure'
+        run: |
+          echo "::error::서버 /health 가 답하지 않음 — status/latest.json 확인"
+          exit 1

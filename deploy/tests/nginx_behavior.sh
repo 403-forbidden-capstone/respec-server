@@ -41,6 +41,13 @@ expect "api 가 보낸 404 상태 그대로" 404 "$code"
 expect "api 가 보낸 404: Access-Control-Allow-Origin 한 번만" 1 "$(hcount access-control-allow-origin)"
 expect_has "api 가 보낸 404 는 nginx 본문으로 안 덮임" "$(body)" from-api
 
+# 2b 운영 지표 주소는 api 로, 서버 안 보고 주소는 nginx 가 막음
+req https://api.respecalarm.com/ops/summary
+expect "/ops/summary 는 api 가 답함(401)" 401 "$code"
+expect "/ops/summary: Access-Control-Allow-Origin 한 번만" 1 "$(hcount access-control-allow-origin)"
+req -X POST --data '{}' https://api.respecalarm.com/ops/ingest
+expect "/ops/ingest 는 밖에 안 열림(404)" 404 "$code"
+
 # 3 api 가 CORS 를 빠뜨린 응답은 nginx 가 채움
 req https://api.respecalarm.com/fn/bare
 expect "api 가 CORS 를 빠뜨리면 nginx 가 채움(한 번)" 1 "$(hcount access-control-allow-origin)"

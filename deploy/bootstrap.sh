@@ -79,7 +79,8 @@ step "0 사전 확인"
 . /etc/os-release
 [[ ${ID:-} == ubuntu && ( ${VERSION_ID:-} == 24.04 || ${VERSION_ID:-} == 26.04 ) ]] || die "Ubuntu 24.04 · 26.04 LTS 에서만 실행함 (지금 ${PRETTY_NAME:-알 수 없음})"
 [[ $(uname -m) == aarch64 ]] || die "arm64(aarch64) 서버에서만 실행함 (지금 $(uname -m))"
-for f in deploy.sh smoke.sh check-env.sh compose-policy.py nginx/respec-global.conf nginx/respec-api.conf nginx/respec-api.http.conf; do
+for f in deploy.sh smoke.sh check-env.sh compose-policy.py nginx/respec-global.conf nginx/respec-api.conf nginx/respec-api.http.conf \
+  ops/respec_ops_host.py ops/respec-ops-host.service ops/respec-ops-host.timer; do
   [[ -f $SRC_DIR/$f ]] || die "$SRC_DIR/$f 없음 — deploy 폴더 전체와 .env.example 을 같이 올렸는지 확인"
 done
 [[ -n $EXAMPLE_SRC ]] || die ".env.example 을 못 찾음 (deploy 폴더 옆이나 안에 있어야 함)"
@@ -271,6 +272,18 @@ else
   note "DEPLOY_PUBKEY 없음 — deploy 의 ssh 열쇠는 아직 안 넣음 (자동 배포 전에 다시 돌려서 넣음)"
 fi
 
+# ---------------------------------------------------------------- 5b 운영 지표 타이머
+step "5b 운영 지표 타이머 (1분마다 컨테이너 메모리 · 디스크를 api 로, docker 소켓은 컨테이너에 안 붙임)"
+if install_if_changed 0755 root:root "$SRC_DIR/ops/respec_ops_host.py" "$LIB_DIR/ops-host.py"; then note "ops-host.py 설치(갱신)"; fi
+units_changed=0
+for u in respec-ops-host.service respec-ops-host.timer; do
+  if install_if_changed 0644 root:root "$SRC_DIR/ops/$u" "/etc/systemd/system/$u"; then units_changed=1; note "$u 설치(갱신)"; fi
+done
+if [[ $units_changed == 1 ]]; then systemctl daemon-reload; fi
+systemctl enable --now respec-ops-host.timer >/dev/null
+# 이미 켜져 있던 타이머는 바뀐 설정을 다시 읽게 함
+if [[ $units_changed == 1 ]]; then systemctl restart respec-ops-host.timer; fi
+
 # ---------------------------------------------------------------- 6 nginx · certbot
 step "6 nginx · certbot"
 install -d -m 0755 "$WEBROOT"
@@ -346,6 +359,7 @@ printf '   fail2ban    %s\n' "$(systemctl is-active fail2ban || true)$([[ $F2B_O
 printf '   certbot.timer %s\n' "$(systemctl is-enabled certbot.timer 2>/dev/null || echo 없음)"
 printf '   인증서      %s\n' "$([[ -s $CERT ]] && echo "있음 ($(openssl x509 -enddate -noout -in "$CERT" 2>/dev/null))" || echo 없음)"
 printf '   deploy 열쇠 %s\n' "$([[ -s /home/deploy/.ssh/authorized_keys ]] && echo 있음 || echo 없음)"
+printf '   운영 타이머 %s\n' "$(systemctl is-active respec-ops-host.timer || true)"
 if [[ -f /var/run/reboot-required ]]; then
   echo
   echo "   >> 재부팅이 필요함 (커널 · 라이브러리 업데이트). 재부팅은 지형님 OK 뒤에 따로 함"

@@ -14,7 +14,7 @@ echo "[1] 열린 주소(location)가 화이트리스트와 같음"
 got=$(grep -E '^\s*location ' "$NG/respec-api.conf" | sed -E 's/^\s+//; s/\s*\{\s*$//' | sort | tr '\n' '|')
 # 'location /' 은 두 번: 80 번 서버의 443 넘김, 443 번 서버의 마지막 404 처리
 want=$(printf '%s\n' \
-  'location ^~ /fn/' 'location = /me' 'location = /health' 'location = /health/deep' \
+  'location ^~ /fn/' 'location = /me' 'location = /health' 'location = /health/deep' 'location = /ops/summary' \
   'location = /ml/predict' 'location = /ml/health' 'location /' 'location /' 'location /.well-known/acme-challenge/' | sort | tr '\n' '|')
 assert_eq "location 목록" "$want" "$got"
 assert_eq "마지막 location / 은 404" 1 "$(grep -c 'return 404;' "$NG/respec-api.conf")"
@@ -23,7 +23,7 @@ echo "[2] /ml 은 두 주소만 예측 서버로 감"
 ml_proxy=$(grep -E 'proxy_pass http://127.0.0.1:8091' "$NG/respec-api.conf" | sed -E 's/^\s+//' | sort | tr '\n' '|')
 assert_eq "예측 서버로 가는 proxy_pass" "proxy_pass http://127.0.0.1:8091/health;|proxy_pass http://127.0.0.1:8091/predict;|" "$ml_proxy"
 api_proxy=$(grep -cE 'proxy_pass http://127.0.0.1:8000;' "$NG/respec-api.conf")
-assert_eq "api 로 가는 proxy_pass 4개 (/fn · /me · /health · /health/deep)" 4 "$api_proxy"
+assert_eq "api 로 가는 proxy_pass 5개 (/fn · /me · /health · /health/deep · /ops/summary)" 5 "$api_proxy"
 
 echo "[3] 헤더·로그 규칙"
 conf=$(cat "$NG/respec-api.conf")
@@ -43,6 +43,8 @@ block() { awk -v lit="$1" 'index($0, lit) {on=1} on {print} on && /^    }/ {exit
 assert_contains "/health/deep 에 요청 수 제한" "$(block 'location = /health/deep')" 'limit_req zone=health_deep'
 assert_contains "/fn/ 에 거친 상한" "$(block 'location ^~ /fn/')" 'limit_req zone=api_general'
 assert_contains "/me 에 거친 상한" "$(block 'location = /me')" 'limit_req zone=api_general'
+assert_contains "/ops/summary 에 거친 상한" "$(block 'location = /ops/summary')" 'limit_req zone=api_general'
+assert_not_contains "/ops/ingest(서버 안 보고)는 안 엶" "$conf" 'location = /ops/ingest'
 assert_contains "health_deep 구역 정의" "$glob" 'limit_req_zone $binary_remote_addr zone=health_deep:'
 assert_contains "api_general 구역 정의" "$glob" 'limit_req_zone $binary_remote_addr zone=api_general:'
 assert_contains "쿼리스트링이 붙으면 400" "$conf" 'if ($args != "") {'
@@ -117,7 +119,7 @@ else
       assert_eq "nginx $ver 동작: $name" ok "$status"
       [[ $status == ok ]] || echo "      $detail"
     done <<<"$res"
-    assert_eq "nginx $ver 동작 시험 항목 수(32개)" 1 "$([[ $n -ge 32 ]] && echo 1 || echo 0)"
+    assert_eq "nginx $ver 동작 시험 항목 수(35개)" 1 "$([[ $n -ge 35 ]] && echo 1 || echo 0)"
   done
 fi
 
