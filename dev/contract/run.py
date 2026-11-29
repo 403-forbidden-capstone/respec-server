@@ -28,6 +28,10 @@ def load(groups: set[str]) -> list[h.Case]:
             cases += cases_roll_edit.roll_cases()
         if "edit" in groups:
             cases += cases_roll_edit.edit_cases()
+    if "sync" in groups:
+        import cases_sync
+
+        cases += cases_sync.sync_cases()
     if groups & {"wake", "editpush", "suggestgen"}:
         import cases_push
 
@@ -46,8 +50,8 @@ def main() -> int:
     ap.add_argument("--only", default="")
     ap.add_argument(
         "--group",
-        default="suggest,commit,roll,edit,wake,editpush,suggestgen,keys",
-        help="suggest,commit,roll,edit(앞 4개) · wake,editpush,suggestgen(푸시 · 예약 작업, 가짜 Expo 필요) · keys(요청 키, 서버만)",
+        default="suggest,commit,roll,edit,wake,editpush,suggestgen,sync,keys",
+        help="suggest,commit,roll,edit(앞 4개) · wake,editpush,suggestgen(푸시 · 예약 작업, 가짜 Expo 필요) · sync(11/15 뒤 바뀐 동작) · keys(요청 키, 서버만)",
     )
     ap.add_argument("--out", default="")
     ap.add_argument("--show", action="store_true", help="같은 경우도 응답 상태를 보여 줌")

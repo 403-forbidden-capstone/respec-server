@@ -1,4 +1,4 @@
-"""본 레포 supabase/functions/_shared/plan-core.ts의 서버판 (기준 b140f70) — 알람 계획 만들기
+"""본 레포 supabase/functions/_shared/plan-core.ts의 서버판 (기준 d5fa55cd) — 알람 계획 만들기
 
 DB에서 읽어 온 값(PlanInputs)과 요청 초안(PlanDraft)을 합쳐 calc/로 계산 (순수). alarm-suggest(미리 보기)와 alarm-commit(저장)이 같은 계산을 씀.
 합치는 규칙:
@@ -58,9 +58,12 @@ from app.shared.tz import safe_time_zone
 # ---- DB에서 읽은 행 (필요한 칸만) — 모양만 적어 둠, 값은 dict ----
 #   ProfileRow: timezone · default_buffer_minutes · default_transport · home_name · home_lat · home_lng
 #               · default_prepare_minutes? (온보딩 "일어나서 나가기까지") · wake_sensitivity? ('LIGHT'|'NORMAL'|'HEAVY', D69) · wake_margin? ('TIGHT'|'NORMAL'|'LOOSE', D63)
+#               · default_outing_prep_minutes? · default_outing_prep_updated_at? (순수 준비시간 = 준비 시작 → 출발) · ml_profile_consented_at?
+#               · preferred_voice_tone? (설정의 기본 말소리 CALM · NEUTRAL · DIRECT — 비면 자동. 일정에서 직접 고른 말소리가 이김)
 #   AppointmentRow: appointment_id · creator_id · group_id · title · appointment_at · dest_name · dest_lat · dest_lng · importance · recurrence_rule
 #   ParticipantRow: participant_id · appointment_id · user_id · origin_name · origin_lat · origin_lng · transport_type · est_travel_minutes · travel_source
-#                   · prepare_minutes · buffer_minutes · prepare_advance_minutes? (받아들인 준비 알람 당김 분, #484 · 안건 D111)
+#                   · prepare_minutes · prepare_value_source? ('LEGACY'|'AUTO'|'MANUAL') · buffer_minutes
+#                   · wake_detached? (따로 울리는 기상 #624 — 기상 − 준비 간격은 준비 전 활동이 아님) · prepare_advance_minutes? (받아들인 준비 알람 당김 분, #484 · 안건 D111)
 #   AlarmRow: alarm_id · participant_id · user_id · alarm_type · scheduled_at · intensity · voice_tone · sound_key · vibration · is_enabled · snooze_limit
 #             · time_source · intensity_source · recurrence_rule · original_scheduled_at? · original_time_source? (친구 제안 적용 알람 — 친구 10장)
 ProfileRow = Mapping[str, Any]
@@ -127,8 +130,14 @@ class PlanDraft(ParticipantFields, AlarmFields):
     importance: str | None = None
     travel_minutes: float | None = None  # 정해진 이동시간 — 직접 입력하거나 앱이 확인 시트에서 보여 준 값
     travel_source: str | None = None  # 'API' | 'MANUAL'
-    prepare_minutes: float | None = None  # 정해진 준비 시간(기상 ~ 출발)
-    new_group_id: str | None = None  # reject pure prep on new group plans
+    prepare_minutes: float | None = None  # 직접 고른 준비 시간(기상 ~ 출발)
+    new_group_id: str | None = (
+        None  # 새 공동 약속의 그룹 (TS groupId) — 순수 준비시간은 설정값만 씀(기록 · 모델 없음)
+    )
+    auto_prepare_snapshot_minutes: float | None = (
+        None  # 미리 보기의 자동 값 — 저장 때 견줌, 계산에 직접 값으로 넣지 않음
+    )
+    prepare_value_source: str | None = None  # 'AUTO' | 'MANUAL' — 없으면 옛 앱(출처 모름)
 
 
 @dataclass
@@ -142,7 +151,9 @@ class PlanInputs:
     participant: ParticipantRow | None = None
     late_count4w: int = 0  # lateCount4w
     same_day_wake: bool = False
-    pure_prep_candidate: dict[str, Any] | None = None
+    pure_prep_candidate: dict[str, Any] | None = (
+        None  # 순수 준비시간(준비 시작 → 출발) 후보. 기상 → 출발 값이 아님
+    )
     ml_prediction: Any = (
         None  # MlPrediction(model, minutes) — 검증된 프로필일 때만 조회. 없으면 기존 P80 계산 유지
     )
@@ -151,6 +162,9 @@ class PlanInputs:
     # 저장된 알람(existing_alarms)을 계산할 때의 당김 분 — 준비 전 활동을 되찾을 때 씀. 없으면 participant의 지금 값
     existing_advance_minutes: float | None = None
 
+
+# 순수 준비시간 후보 중 모델 이름을 응답(prepare.model)에 싣는 것
+PURE_PREP_MODELS = ("prep_start_ratio_v2", "prep_start_ratio_v2_survey_pilot")
 
 # 기상~출발 첫 값 — 온보딩 값이 있으면 그것, 없으면(null · 프로필 없음 · 범위 밖) 목업의 50
 #   L6 안건후보: 첫 값 범위 기본안 = 5~300분만 믿음 (온보딩 · 설정 입력 화면 범위와 같음)
@@ -349,6 +363,7 @@ def resolve_overrides(
     existing: Sequence[AlarmRow],
     auto: int,
     axes_enabled: bool = AXES_PICKER_ENABLED,
+    voice_auto: int | None = None,  # 말소리를 직접 안 골랐을 때 값 (설정의 기본 말소리, 없으면 auto)
 ) -> dict[str, int | None]:
     if not axes_enabled:
         return {}  # 축별 선택을 끄면 요청 · 저장된 축 값 모두 계산에서 무시(값은 지우지 않음) — calc/intensity.py
@@ -361,12 +376,14 @@ def resolve_overrides(
         return {}
 
     # 저장돼 있는 값이 자동 값과 같으면 직접 고른 칸으로 보지 않음 (자동 값이 바뀌면 같이 바뀌도록)
-    def pick(level: int | None) -> int | None:
-        return level if level is not None and level != auto else None
+    def pick(level: int | None, base: int = auto) -> int | None:
+        return level if level is not None and level != base else None
 
     return {
         "sound": pick(level_of_sound_key(stored.get("sound_key"))),
-        "voice": pick(level_of_voice_tone(stored.get("voice_tone"))),
+        "voice": pick(
+            level_of_voice_tone(stored.get("voice_tone")), auto if voice_auto is None else voice_auto
+        ),
         "vibration": pick(level_of_vibration(stored.get("vibration"))),
     }
 
@@ -465,19 +482,40 @@ def compute_plan(i: PlanInputs, travel: Any, mode: str = "save") -> Plan:
     )
     existing_advance = js_max(0, _or_zero(_js_number(_first(i.existing_advance_minutes, advance))))
 
-    def derive(with_wake: bool) -> tuple[Any, Any]:
-        if i.draft.before_prepare_minutes is not None:
-            before_prepare_minutes: Any = i.draft.before_prepare_minutes
-        elif with_wake:
-            inferred = infer_before_prepare(
-                i.existing_alarms,
-                existing_advance,
-                i.participant.get("prepare_minutes") if i.participant else None,
+    # ignore_wake: 고른 기상이 준비를 끌지 않는 계산(기상 없는 계산 · 자동 규칙의 12시 판정) — 고른 기상이 순수 준비시간을 막지 않음 (#624)
+    def derive(with_wake: bool, ignore_wake: bool | None = None) -> tuple[Any, Any, bool]:
+        ignore = (not with_wake) if ignore_wake is None else ignore_wake
+        participant = i.participant
+        # 기상이 없거나 따로 울리는 기상이면 준비 전 활동은 없음 — 요청 값도 안 씀(앱은 DB 행만으로 따로 울리는 기상을 못 알아봐 기상 − 준비 간격을 보낼 수 있음, #624)
+        #   고른 기상을 빼고 보는 12시 판정(with_wake · ignore)은 자동일 때처럼 기본값
+        if not with_wake:
+            before_prepare_minutes: Any = 0
+        elif ignore:
+            before_prepare_minutes = DEFAULT_BEFORE_PREPARE_MINUTES
+        elif i.draft.before_prepare_minutes is not None:
+            before_prepare_minutes = i.draft.before_prepare_minutes
+        else:
+            # 따로 울리던 기상이면 저장된 기상 − 준비 간격은 준비 전 활동이 아님 (일정을 오전으로 옮겨 기상이 준비를 끌게 된 경우 — 기본값으로)
+            inferred = (
+                None
+                if participant and participant.get("wake_detached")
+                else infer_before_prepare(
+                    i.existing_alarms,
+                    existing_advance,
+                    participant.get("prepare_minutes") if participant else None,
+                )
             )
             before_prepare_minutes = inferred if inferred is not None else DEFAULT_BEFORE_PREPARE_MINUTES
-        else:
-            before_prepare_minutes = 0
 
+        # 저장된 직접 값(MANUAL)은 요청에 값이 없어도 계산에 씀 — 반복 · 일정 수정 · 기상 재판정에서도 남게
+        stored_manual = (
+            participant.get("prepare_minutes")
+            if i.draft.prepare_minutes is None
+            and i.draft.prepare_value_source != "AUTO"
+            and participant
+            and participant.get("prepare_value_source") == "MANUAL"
+            else None
+        )
         # 기록(stats.p80)은 이미 "기상 ~ 출발"이라 그대로 씀 — 준비 전 활동을 또 더하지 않음 (학습 루프 기초 2절 1)
         # 개인 보정은 그날 첫 일정(기상 알람 있음)에만 — 두 번째 일정(기상 없음, 공통 15분)은 기록 수도 0으로 넘김 → 출처 DEFAULT · 보정 0
         # 깨우는 여유(wake_margin)는 내 기록의 0.7 · 0.8 · 0.9 분위수. 직접 고른 준비 시간이 있으면 그 값이 먼저
@@ -491,23 +529,17 @@ def compute_plan(i: PlanInputs, travel: Any, mode: str = "save") -> Plan:
                 if with_wake
                 else None,
                 "sampleCount": i.stats["sampleCount"] if with_wake else 0,
-                "override": i.draft.prepare_minutes,
+                "override": _first(i.draft.prepare_minutes, stored_manual),
             }
         )
         # C1/W4가 적용돼도 직접 지정한 준비시간과 그날 두 번째 일정(기상 없음)은 기존 규칙이 우선.
         # 기존 DTO 필드(commonP80/correction)는 화면 호환을 위해 유지. MODEL일 때 correction은
         # 기존 공통 기준 대비 모델값 차이이며 개인 P80 보정으로 해석하면 안 됨.
-        # Pure duration = preparation START to departure, unlike C1/W4.
-        pure = i.pure_prep_candidate
-        has_manual_time = bool(manual_times.get("WAKE") or manual_times.get("PREPARE"))
-        has_legacy_manual = bool(i.participant and i.participant.get("prepare_value_source") == "MANUAL")
-        use_pure = (
-            pure is not None
-            and i.draft.prepare_minutes is None
-            and not has_manual_time
-            and not has_legacy_manual
+        ml = (
+            i.ml_prediction
+            if with_wake and i.draft.prepare_minutes is None and stored_manual is None
+            else None
         )
-        ml = i.ml_prediction if with_wake and not use_pure and i.draft.prepare_minutes is None else None
         if ml:
             predicted: PrepareBasis = {
                 **fallback,
@@ -522,10 +554,25 @@ def compute_plan(i: PlanInputs, travel: Any, mode: str = "save") -> Plan:
             }
         else:
             predicted = fallback
+        # 순수 준비시간(준비 시작 → 출발)은 기상 → 출발과 단위가 달라 사슬 계산 앞에서 한 번만 바꿈. C1/W4 · 직접 값과 섞지 않음
+        pure = i.pure_prep_candidate
+        use_pure = (
+            pure is not None
+            and i.draft.prepare_minutes is None
+            and not ml
+            # 직접 넣은 옛 준비 시간은 수정 · 반복 · 되돌리기에서도 남음 (요청이 AUTO로 바꾸겠다고 할 때만 풀림)
+            and not (
+                participant
+                and participant.get("prepare_value_source") == "MANUAL"
+                and i.draft.prepare_value_source != "AUTO"
+            )
+            and (ignore or manual_times.get("WAKE") is None)
+            and manual_times.get("PREPARE") is None
+        )
         if use_pure:
-            # Convert pure minutes to legacy total exactly once for the
-            # existing wake->departure chain. Never add wake-prep to model input.
-            total = round(pure["minutes"] + (before_prepare_minutes if with_wake else 0))
+            total = js_round(pure["minutes"] + (before_prepare_minutes if with_wake else 0))
+            source = pure["source"]
+            model = pure.get("model")
             predicted = {
                 **fallback,
                 "minutes": total,
@@ -533,11 +580,14 @@ def compute_plan(i: PlanInputs, travel: Any, mode: str = "save") -> Plan:
                 "correction": total - fallback["commonP80"],
                 "residualP80": 0,
                 "weight": 0,
-                "sampleCount": pure.get("sampleCount", 0),
-                "source": "MODEL" if pure["source"] == "MODEL" else "DEFAULT",
+                "sampleCount": _first(pure.get("sampleCount"), 0),
+                "source": {"MANUAL": "MANUAL", "MODEL": "MODEL", "HISTORY": "PERSONAL"}.get(
+                    source, "DEFAULT"
+                ),
                 "confidence": "LOW",
-                **({"mlModel": pure["model"]} if pure["source"] == "MODEL" else {}),
+                **({"mlModel": model} if source == "MODEL" and model in PURE_PREP_MODELS else {}),
             }
+        # prepare_bound는 옛 단위(기상 → 출발)의 참여 칸에서 온 값이라 순수 준비시간에는 걸지 않음
         prepare = (
             clamp_prepare_to_bound(predicted, i.prepare_bound)
             if i.prepare_bound and with_wake and not use_pure
@@ -551,21 +601,25 @@ def compute_plan(i: PlanInputs, travel: Any, mode: str = "save") -> Plan:
     #   먼저 기상 있는 계산으로 기상 시각을 구해 보고, 12:00 이후면 기상 없는 계산(준비 15분)으로 다시 함. 둘 다 순수 계산
     #   직접 정한 값은 존중: 요청의 with_wake · 직접 고른 기상 시각(manual_times.WAKE)이 있으면 자동 규칙을 건너뜀
     #   L6 안건후보: kinds에 WAKE가 들어 있는 것만으로는 존중하지 않음 — kinds는 원래 거르기만 할 뿐 기상을 만들지 못함
+    #   #624: 자동으로는 기상이 없는 일정에 기상 시각을 직접 고르면(added_wake) 기상은 고른 시각에 따로 울리고, 준비 · 출발은 기상 없는 계산 그대로
     with_wake = i.draft.with_wake if i.draft.with_wake is not None else not i.same_day_wake
     derived = derive(with_wake)
-    if i.draft.with_wake is None and with_wake and manual_times.get("WAKE") is None:
+    if i.draft.with_wake is None and with_wake:
+        judge = (
+            derived if manual_times.get("WAKE") is None else derive(True, True)
+        )  # 12시 판정은 자동일 때와 같은 계산으로
         depart = departure_at(
             {
                 "at": basics.at,
                 "travelMinutes": chosen_minutes,
                 "bufferMinutes": basics.buffer_minutes,
-                "prepareMinutes": derived[1]["minutes"],
-                "beforePrepareMinutes": derived[0],
+                "prepareMinutes": judge[1]["minutes"],
+                "beforePrepareMinutes": judge[0],
                 "withWake": True,
                 "manualTimes": {},
             }
         )
-        if is_evening_wake(from_ms(ms(depart) - int(derived[1]["minutes"] * 60_000)), time_zone, basics.at):
+        if is_evening_wake(from_ms(ms(depart) - int(judge[1]["minutes"] * 60_000)), time_zone, basics.at):
             with_wake = False
             derived = derive(False)
     before_prepare_minutes, prepare, pure_applied = derived
@@ -573,14 +627,31 @@ def compute_plan(i: PlanInputs, travel: Any, mode: str = "save") -> Plan:
     # 잠귀(profiles.wake_sensitivity): 무거움(HEAVY)이면 강, 가벼움 · 보통은 기본 보통 (D69)
     wake_sensitivity = wake_sensitivity_of(i.profile.get("wake_sensitivity"))
     auto = auto_level(basics.importance, i.late_count4w, wake_sensitivity)
+    # 설정의 기본 말소리 — 이 일정에서 말소리를 직접 고르지 않았을 때만 씀 (이미 저장된 다른 일정 알람은 다시 계산할 때까지 그대로)
+    voice_default = level_of_voice_tone(i.profile.get("preferred_voice_tone"))
     intensity = resolve_intensity(
         basics.importance,
         i.late_count4w,
-        resolve_overrides(i.draft.levels, i.existing_alarms, auto),
+        resolve_overrides(
+            i.draft.levels,
+            i.existing_alarms,
+            auto,
+            AXES_PICKER_ENABLED,
+            auto if voice_default is None else voice_default,
+        ),
         wake_sensitivity,
+        voice_default,
     )
 
-    kinds = resolve_kinds(i.draft.kinds, i.existing_alarms)
+    # 기상이 없던 일정(지금 종류를 이어받음)에 기상 시각을 직접 고르면 기상 종류를 더함 — 종류는 거르기만 해서 안 더하면 고른 기상이 빠짐 (#624). [](알람 없는 일정)은 그대로
+    resolved_kinds = resolve_kinds(i.draft.kinds, i.existing_alarms)
+    picked_wake = manual_times.get("WAKE") if i.draft.with_wake is None and not with_wake else None
+    added_wake = picked_wake is not None and (resolved_kinds is None or len(resolved_kinds) > 0)
+    kinds = (
+        ["WAKE", *resolved_kinds]
+        if added_wake and resolved_kinds and "WAKE" not in resolved_kinds
+        else resolved_kinds
+    )
     chain_input: ChainInput = {
         "at": basics.at,
         "travelMinutes": chosen_minutes,
@@ -592,8 +663,17 @@ def compute_plan(i: PlanInputs, travel: Any, mode: str = "save") -> Plan:
         # 준비 알람을 직접 고른 일정은 당기지 않음 (그 시각이 먼저, D42 C)
         "prepareAdvanceMinutes": 0 if manual_times.get("PREPARE") else advance,
     }
-    full_chain = alarm_chain(chain_input)
-    chain = alarm_chain({**chain_input, "kinds": kinds})
+
+    # 따로 울리는 기상 — 늘 직접 고른 값(MANUAL)이라 auto를 둠(자동값 = 기상 없는 계산의 첫 준비 알람 시각, 되돌리면 자동이 되어 다음 재계산에서 기상 없이 준비부터)
+    def with_added(alarms: list[Any]) -> list[Any]:
+        if not added_wake:
+            return alarms
+        first = next((x for x in alarms if x["kind"] != "ARRIVE"), None)
+        auto_at = _first(first.get("auto"), first.get("at")) if first else None
+        return [{"kind": "WAKE", "at": picked_wake, "auto": _first(auto_at, picked_wake)}, *alarms]
+
+    full_chain = with_added(alarm_chain(chain_input))
+    chain = with_added(alarm_chain({**chain_input, "kinds": kinds}))
     departure = departure_at(chain_input)
     check = check_alarms(chain, departure, i.now)
 
@@ -624,6 +704,25 @@ def compute_plan(i: PlanInputs, travel: Any, mode: str = "save") -> Plan:
         check=check,
         warnings=warnings,
     )
+
+
+# 순수 준비시간은 계획이 실제로 썼을 때만 저장 — 설정값 · 모델 값이 옛 계산에 찍히지 않게. 안 썼으면 세 칸 모두 None(옛 값을 지움)
+def pure_prep_persistence_of(plan: Plan, candidate: Mapping[str, Any] | None) -> dict[str, Any]:
+    unavailable: dict[str, Any] = {
+        "outing_prep_minutes": None,
+        "outing_prep_source": None,
+        "outing_prep_model": None,
+    }
+    if plan.prepare_target != "PREPARE_START_TO_DEPART" or not candidate:
+        return unavailable
+    minutes = plan.prepare["minutes"] - (plan.before_prepare_minutes if plan.with_wake else 0)
+    if not (5 <= minutes <= 240 and minutes == int(minutes) and minutes == js_round(candidate["minutes"])):
+        return unavailable
+    return {
+        "outing_prep_minutes": int(minutes),
+        "outing_prep_source": candidate["source"],
+        "outing_prep_model": candidate.get("model") if candidate["source"] == "MODEL" else None,
+    }
 
 
 # ---- 응답 모양 (alarm-suggest, 5.4.1 AlarmSuggestionDTO) ----
@@ -778,7 +877,7 @@ def to_suggestion(plan: Plan, inputs: PlanInputs | None = None) -> dict[str, Any
         "prepare": {
             "target": plan.prepare_target,
             "pure_minutes": (
-                round(prepare["minutes"] - (plan.before_prepare_minutes if plan.with_wake else 0))
+                js_round(prepare["minutes"] - (plan.before_prepare_minutes if plan.with_wake else 0))
                 if plan.prepare_target == "PREPARE_START_TO_DEPART"
                 else None
             ),

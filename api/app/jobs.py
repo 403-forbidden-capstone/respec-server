@@ -104,12 +104,18 @@ def alarm_roll_server(_db: Db, now: datetime) -> str:
 
 
 def suggestion_generate_server(_db: Db, now: datetime) -> str:
-    """Edge suggestion-generate와 같은 처리 — 알람 조정 제안 만들기"""
+    """Edge suggestion-generate와 같은 처리 — 알람 조정 제안 · 루틴 제안 만들기"""
 
     async def go() -> dict[str, Any]:
         return await run_suggestion_generate(create_service_client(), now)
 
-    return _counts(runtime.run(go()), ("candidates", "created", "skipped"))
+    result = runtime.run(go())
+    routine = result.get("routine") or {}
+    return (
+        _counts(result, ("candidates", "created", "skipped"))
+        + f" routine_users={routine.get('users')} routine_created={routine.get('created')}"
+        + f" routine_skipped={routine.get('skipped')}"
+    )
 
 
 JOBS: tuple[Job, ...] = (

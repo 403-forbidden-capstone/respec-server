@@ -332,6 +332,28 @@ def test_resending_with_the_same_key_returns_the_same_body_and_saves_once(api):
     assert len(api.db.rows("alarms")) == 4
 
 
+def test_place_pending_resend_with_the_same_key_is_not_a_conflict(api):
+    """앱은 응답을 잃으면 같은 요청 키에 resend만 더해 다시 보냄 — 해시에서 빼야 첫 결과를 돌려받음"""
+    headers = {"Idempotency-Key": "pending-key-0001"}
+    body = {"type": "PLACE_PENDING", "appointment": {"title": "회의", "appointment_at": iso(23, 600)}}
+    first = api.post(COMMIT, body, headers=headers)
+    second = api.post(COMMIT, {**body, "resend": True}, headers=headers)
+    assert (first.status_code, second.status_code) == (200, 200), second.text
+    assert second.json()["appointment_id"] == first.json()["appointment_id"]
+    assert len(api.db.rows("appointments")) == 1
+    assert api.db.rows("alarms") == []
+
+
+def test_commit_refuses_a_stale_auto_prepare_snapshot(api):
+    body = {
+        **FULL,
+        "participant": {**FULL["participant"], "prepare_minutes": 1, "prepare_value_source": "AUTO"},
+    }
+    error = error_of(api.post(COMMIT, body), 422, "UNPROCESSABLE")
+    assert error["details"]["reason"] == "PREPARE_SNAPSHOT_CHANGED"
+    assert api.db.rows("appointments") == []
+
+
 def test_same_key_with_another_body_is_409_conflict(api):
     headers = {"Idempotency-Key": "retry-key-0002"}
     api.post(COMMIT, FULL, headers=headers)

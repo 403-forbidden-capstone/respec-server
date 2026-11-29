@@ -1,4 +1,4 @@
-"""본 레포 supabase/functions/_shared/plan.ts의 서버판 (기준 b140f70) — 알람 계획 만들기의 DB 쪽
+"""본 레포 supabase/functions/_shared/plan.ts의 서버판 (기준 d5fa55cd) — 알람 계획 만들기의 DB 쪽
 
 읽기는 부른 사람의 RLS 클라이언트로 (남의 일정 · 기록은 애초에 안 보임). 읽어 온 값을 plan_core의 순수 계산에 넘김.
 alarm-suggest(미리 보기)와 alarm-commit(저장)이 같이 씀.
@@ -18,9 +18,11 @@ from ..core.errors import AppError
 from ..kakao import kakao_travel_minutes
 from ..kakao_parse import to_number
 from .calc.prepare import PREPARE_RECORD_MAX, PREPARE_RECORD_MIN, PREPARE_WINDOW, prepare_stats_of
+from .calc.pure_prep_basis import choose_pure_prep_basis, confirmed_pure_prep_history
 from .calc.travel import TravelSample
 from .calc.wake import has_earlier_wake
 from .db import db_fail, must
+from .env import get_settings
 from .js import from_ms, ms, parse_iso, to_iso
 from .plan_core import (
     Plan,
@@ -96,7 +98,7 @@ async def load_profile(db: Db, user_id: str) -> dict[str, Any]:
             "timezone, default_buffer_minutes, default_transport, home_name, home_lat, home_lng, "
             "default_prepare_minutes, default_outing_prep_minutes, "
             "default_outing_prep_updated_at, ml_profile_consented_at, "
-            "wake_sensitivity, wake_margin"
+            "wake_sensitivity, wake_margin, preferred_voice_tone"
         )
         .eq("user_id", user_id)
         .maybe_single(),
@@ -159,8 +161,7 @@ async def load_participant(db: Db, appointment_id: str, user_id: str) -> dict[st
         .select(
             "participant_id, appointment_id, user_id, origin_name, origin_lat, origin_lng, transport_type, "
             "est_travel_minutes, travel_source, prepare_minutes, prepare_value_source, "
-            "outing_prep_minutes, outing_prep_source, outing_prep_model, "
-            "buffer_minutes, prepare_advance_minutes"
+            "buffer_minutes, prepare_advance_minutes, wake_detached"
         )
         .eq("appointment_id", appointment_id)
         .eq("user_id", user_id)
@@ -371,6 +372,91 @@ async def _optional_ml_prediction(
         return None  # Missing migration, API offline, timeout etc.
 
 
+# 사용자가 직접 적은 순수 준비시간(준비 시작 → 출발)은 개인 자동 알람의 출발점 — 옛 기상 → 출발 기록으로 바꿔치기하지 않음.
+# 직접 고른 알람 시각 · 그룹 일정의 보호는 plan_core가 함. 순서: 설정값(PROFILE) → 기록 보정(HISTORY, 시범) → 모델(MODEL, 시범).
+#   설정값은 아무 조건 없이 바로 씀 (본 레포 #603).
+#   기록 보정 켜기: 서버 설정 표 pure_prep_apply_enabled + 허용 계정 + env PURE_PREP_HISTORY_ENABLED=1 (Edge PURE_PREP_APPLY_ENABLED ·
+#     PURE_PREP_HISTORY_ENABLED · PURE_PREP_ALLOWED_USER_IDS) + 동의. 읽기에 실패하면 설정값 그대로
+#   모델 켜기: 위 허용에 더해 pure_prep_survey_enabled + 허용 계정 (서버 PR #19 · #22의 조건 그대로 — survey_pure_prep.py)
+async def load_pure_prep_candidate(
+    db: Db,
+    user_id: str,
+    profile: dict[str, Any],
+    now: datetime,
+    at: datetime,
+    *,
+    allow_live_model: bool = True,  # 그룹 · 직접 준비 시간 · 직접 옮긴 알람이면 False
+    timezone: str | None = None,
+    settings: Settings | None = None,  # 없으면 서버 설정(env) — 반복 · 일정 수정 길
+    http: httpx.AsyncClient | None = None,
+) -> dict[str, Any] | None:
+    profile_minutes = profile.get("default_outing_prep_minutes")
+    direct = choose_pure_prep_basis(profile_minutes=profile_minutes)
+    if direct is None:
+        return None
+    # 기록 보정 · 모델은 둘 다 동의가 있어야 함 — 없으면 설정 표도 안 읽음
+    if not profile.get("ml_profile_consented_at"):
+        return direct
+    config = (await predict_settings()).settings
+    if not may_use_ml(
+        enabled=config.pure_prep_apply_enabled,
+        allow_for_plan=True,
+        user_id=user_id,
+        allowed_user_ids=config.pure_prep_allowed_user_ids,
+    ):
+        return direct
+    app_settings = settings or get_settings()
+    fallback = direct
+
+    if app_settings.pure_prep_history_enabled:
+        try:
+            cutoff = min(now, at)
+            raw = profile.get("default_outing_prep_updated_at")
+            edited_at = parse_iso(raw) if raw else None  # 설정을 고친 시각 — 못 읽으면 아래 except로
+            query = (
+                db.from_("appointment_participants")
+                .select("prepare_started_at, departed_at, prepare_started_source, departed_source")
+                .eq("user_id", user_id)
+                .eq("prepare_started_source", "PREPARE_ALARM")
+                .eq("departed_source", "LOCATION")
+                .not_("prepare_started_at", "is", None)
+                .not_("departed_at", "is", None)
+                .lt("departed_at", to_iso(cutoff))
+            )
+            if edited_at:
+                query = query.gte("prepare_started_at", to_iso(edited_at))
+            result = await query.order("departed_at", ascending=False).limit(100)
+            if not result.error and result.data is not None:
+                history = confirmed_pure_prep_history(result.data, cutoff, 30, edited_at)
+                fallback = (
+                    choose_pure_prep_basis(profile_minutes=profile_minutes, historical_minutes=history)
+                    or direct
+                )
+        except Exception:  # noqa: BLE001 — 기록을 못 읽어도 알람은 만들어야 함
+            log.warning("순수 준비시간 기록 읽기 실패 — 설정값으로 계산")
+
+    if allow_live_model and may_use_ml(
+        enabled=config.pure_prep_survey_enabled,
+        allow_for_plan=True,
+        user_id=user_id,
+        allowed_user_ids=config.pure_prep_survey_allowed_user_ids,
+    ):
+        predicted = await pure_prep_candidate(
+            db=db,
+            user_id=user_id,
+            profile=profile,
+            now=now,
+            appointment_at=at,
+            timezone=timezone or safe_time_zone(profile.get("timezone")),
+            settings=app_settings,
+            http=http,
+            allow_model=True,
+        )
+        if predicted and predicted["source"] == "MODEL":
+            return predicted
+    return fallback
+
+
 # want_auto_travel: 직접 입력한 이동시간이 있어도 자동 값을 같이 구함 (H03 "자동으로 되돌리기" 미리 보기). 호출이 한 번 늘어남
 # mode: 어느 쪽에서 부르는지. preview(alarm-suggest)는 경고를 "저장할 때 …" 말투로, save(alarm-commit, 기본)는 저장한 뒤 말투로
 async def build_plan(
@@ -479,52 +565,49 @@ async def build_plan(
     if not travel.chosen:
         raise TravelRequiredError(inputs, travel, time_zone)
     # Keep manual prepare settings and already-awake schedules on the existing path.
+    manual_source = bool(
+        participant
+        and participant.get("prepare_value_source") == "MANUAL"
+        and draft.prepare_value_source != "AUTO"
+    )
     allow_ml = (
         draft.prepare_minutes is None
+        and not manual_source
         and draft.with_wake is not False
         and not (draft.with_wake is None and same_day_wake)
     )
-    # Personal AUTO pure preparation uses a different target than the
-    # older C1/W4 whole morning window. Prefer the user's explicitly saved
-    # pure-preparation expectation; a survey proxy is optional and gated.
-    personal = draft.new_group_id is None and (appointment is None or appointment.get("group_id") is None)
-    # Distinct allowlist from the existing legacy C1/W4 experiment.
-    # Never enable a user merely because an app profile contains a preference.
-    pure_config = (await predict_settings()).settings if personal else None
-    pure_enabled = bool(
-        personal
-        and pure_config
-        and may_use_ml(
-            enabled=pure_config.pure_prep_apply_enabled,
-            allow_for_plan=True,
-            user_id=ctx.user_id,
-            allowed_user_ids=pure_config.pure_prep_allowed_user_ids,
-        )
+    # 직접 적은 순수 준비시간은 그 사람의 자동 알람에 씀 — 공동 약속의 내 몫에도. 공동 약속은 행동 기록 · 모델을 안 쓰고 다른 참여자 것도 안 건드림.
+    # 직접 고른 알람 · 준비 시간의 보호는 plan_core가 함
+    in_group = draft.new_group_id is not None or bool(appointment and appointment.get("group_id") is not None)
+    # 그날 앞 일정에 기상이 있어 자동 기상이 없는 일정의 고른 기상은 따로 울려 준비를 끌지 않음 — 실시간 모델을 끄지 않음 (#624)
+    wake_moves = not (draft.with_wake is None and same_day_wake)
+    asked = draft.manual_times
+    moved_kinds = ("PREPARE", "WAKE") if wake_moves else ("PREPARE",)
+    manual_time = any(asked and asked.get(kind) is not None for kind in moved_kinds) or any(
+        a["alarm_type"] in moved_kinds
+        and a["time_source"] == "MANUAL"
+        # 요청이 그 종류를 null로 보냄 = 자동으로 되돌림
+        and not (asked is not None and a["alarm_type"] in asked and asked[a["alarm_type"]] is None)
+        for a in existing_alarms
     )
-    if pure_enabled:
-        inputs.pure_prep_candidate = await pure_prep_candidate(
-            db=ctx.db,
-            user_id=ctx.user_id,
-            profile=profile,
-            now=ctx.now,
-            appointment_at=basics.at,
+    manual_prep = draft.prepare_minutes is not None or manual_source
+    if in_group:
+        inputs.pure_prep_candidate = choose_pure_prep_basis(
+            profile_minutes=profile.get("default_outing_prep_minutes")
+        )
+    else:
+        inputs.pure_prep_candidate = await load_pure_prep_candidate(
+            ctx.db,
+            ctx.user_id,
+            profile,
+            ctx.now,
+            basics.at,
+            allow_live_model=not manual_prep and not manual_time,
             timezone=time_zone,
             settings=ctx.settings,
             http=ctx.http,
-            allow_model=bool(
-                allow_ml
-                and pure_config
-                and may_use_ml(
-                    enabled=pure_config.pure_prep_survey_enabled,
-                    allow_for_plan=True,
-                    user_id=ctx.user_id,
-                    allowed_user_ids=pure_config.pure_prep_survey_allowed_user_ids,
-                )
-                and not (participant and participant.get("prepare_value_source") == "MANUAL")
-            ),
         )
-    # Never silently substitute legacy wake->departure model when a pure
-    # preparation input is present. Historical fallback stays in plan_core.
+    # 옛 C1/W4는 기상 → 출발(다른 값)을 예측함 — 순수 준비시간 후보가 있으면 부르지 않음
     if inputs.pure_prep_candidate is None:
         inputs.ml_prediction = await _optional_ml_prediction(ctx, basics.at, time_zone, allow_ml)
     return BuiltPlan(

@@ -101,6 +101,7 @@ def key_cases() -> list[KeyCase]:
         return {"appointment": new_appt(t3, title=title), "participant": MANUAL40, **extra}
 
     standalone = {"type": "STANDALONE", "alarm": {"scheduled_at": at(2, 7)}}
+    pending = {"type": "PLACE_PENDING", "appointment": {"title": "장소 미정", "appointment_at": t3}}
     existing = (
         fx.appointment(1, A, t3)
         + fx.participant(1, 1, A, source="MANUAL", est=40)
@@ -148,6 +149,11 @@ def key_cases() -> list[KeyCase]:
         KeyCase(
             "keys/같은 키 · 같은 요청 두 번 → 같은 응답 · 행 안 늘어남",
             [Step("A", new(), H), Step("A", new(), H)],
+            same_and_stable,
+        ),
+        KeyCase(
+            "keys/같은 키 · 장소 미정 저장을 resend만 더해 다시 → 같은 응답 · 행 안 늘어남",
+            [Step("A", pending, H), Step("A", {**pending, "resend": True}, H)],
             same_and_stable,
         ),
         KeyCase(

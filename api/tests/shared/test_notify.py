@@ -940,10 +940,12 @@ def test_그룹_알림을_둘로_나눠_부를_수_있음():
         )
     )
     assert result == {"sent": 2, "failed": 0}
+    # 약속 변경 · 취소는 같은 사람에게 조용한 데이터 푸시도 더 감 — 보이는 것만 봄
+    shown = [p for p in s.pushes if "title" in p]
     got = sorted(
         (
             [p["body"], p["data"]["change"], p["data"].get("needsConfirm"), p["data"]["recipientUserId"]]
-            for p in s.pushes
+            for p in shown
         ),
         key=lambda x: x[3],
     )
@@ -951,6 +953,7 @@ def test_그룹_알림을_둘로_나눠_부를_수_있음():
         ["‘팀 회의’ 약속이 취소됐어요", "CANCELED", None, R1],
         ["‘팀 회의’ 약속이 취소됐어요", "CANCELED", True, R2],
     ]
+    assert len(s.pushes) - len(shown) == 2  # 받는 사람 둘 모두에게 조용한 푸시
     assert len(s.db.rpc_calls) == 1
     # 권한이 없으면 정하는 데서 403
     forbidden = group_setup({"status": "FORBIDDEN"})
@@ -998,7 +1001,7 @@ def test_조용한_데이터_푸시_알림을_끈_멤버_차단_쌍():
     visible = [b for b in s.pushes if "title" in b]
     quiet = [b for b in s.pushes if "title" not in b]
     assert [b["data"]["recipientUserId"] for b in visible] == [R1]
-    # perRecipient 값(needsConfirm)은 조용한 쪽에도 실림
+    # 보이는 알림을 받는 R1에게도 조용한 푸시. perRecipient 값(needsConfirm)은 조용한 쪽에도 실림
     assert [
         [
             b["to"],
@@ -1009,7 +1012,11 @@ def test_조용한_데이터_푸시_알림을_끈_멤버_차단_쌍():
             b["data"].get("needsConfirm"),
         ]
         for b in quiet
-    ] == [[T4, True, R2, True, "CHANGED", True], [T5, True, OTHER, True, "CHANGED", None]]
+    ] == [
+        [T3, True, R1, True, "CHANGED", None],
+        [T4, True, R2, True, "CHANGED", True],
+        [T5, True, OTHER, True, "CHANGED", None],
+    ]
     assert all("channelId" not in b and "sound" not in b for b in quiet)
 
 
@@ -1048,7 +1055,7 @@ def test_조용한_푸시만_있는_경우에도_보냄():
 
 
 def test_조용한_푸시_이미_보이는_알림을_받는_사람이_조용한_목록에도_있으면():
-    """조용한 푸시: 이미 보이는 알림을 받는 사람이 조용한 목록에도 있으면 보이는 알림 하나만, 조용한 푸시 실패는 failed에 합침, 목록의 문자열이 아닌 값은 버림"""
+    """조용한 푸시: 이미 보이는 알림을 받는 사람이 조용한 목록에도 있어도 보이는 알림 · 조용한 푸시 각각 하나만, 조용한 푸시 실패는 failed에 합침, 문자열이 아닌 값은 버림"""
     dup = group_setup(
         {
             "status": "OK",
@@ -1086,8 +1093,29 @@ def test_조용한_푸시_이미_보이는_알림을_받는_사람이_조용한_
             {"change": "CHANGED"},
         )
     )
-    assert len([b for b in wire if b["data"]["recipientUserId"] == R1]) == 1  # R1은 한 번만
-    assert result == {"sent": 1, "failed": 1}  # 조용한 푸시(R2) 실패가 failed에 합쳐짐
+    to_r1 = [b for b in wire if b["data"]["recipientUserId"] == R1]
+    assert len([b for b in to_r1 if "title" in b]) == 1  # 보이는 알림은 R1에게 한 번만
+    assert len(to_r1) == 2  # 조용한 푸시도 한 번만 (두 목록에 같이 있어도 겹쳐 보내지 않음)
+    assert result == {"sent": 1, "failed": 2}  # 조용한 푸시(R1 · R2) 실패가 failed에 합쳐짐
+
+
+@pytest.mark.parametrize("kind, silent", [("GROUP_APPT_CHANGED", 2), ("GROUP_MEMBER_JOINED", 0)])
+def test_g2_약속_변경만_보이는_알림을_받는_사람에게도_조용한_푸시(kind, silent):
+    """약속 변경 · 취소는 앱이 꺼져 있어도 폰이 백그라운드로 알람을 다시 맞추게 조용한 데이터 푸시를 같이 보냄 (다른 그룹 알림은 안 보냄)"""
+    s = group_setup(
+        {"status": "OK", "group_name": "캡스톤팀", "appointment_title": "팀 회의", "recipients": [R1, R2]}
+    )
+    req = {
+        "kind": kind,
+        "groupId": GROUP,
+        **({"appointmentId": APPT} if kind == "GROUP_APPT_CHANGED" else {}),
+    }
+    plan = run(plan_group_push(s.db, SENDER, req))
+    result = run(send_group_push(s.db, req, plan, s.opts(), {"change": "CHANGED"}))
+    assert result == {"sent": 2, "failed": 0}  # 보낸 수는 보이는 알림만
+    quiet = [b for b in s.pushes if "title" not in b]
+    assert len(quiet) == silent
+    assert all(b["_contentAvailable"] is True and "channelId" not in b for b in quiet)
 
 
 def test_rpc_응답_모양이_틀려도_받는_사람_id는_로그에_안_남김():

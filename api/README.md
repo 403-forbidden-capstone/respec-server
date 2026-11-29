@@ -69,6 +69,7 @@
 | `HEALTH_DEEP_CACHE_SECONDS` | 아니오 | `/health/deep` 결과 재사용 시간(초), 기본 5, **0~60만 받음**. 0은 캐시만 끔(확인은 한 번에 하나씩 순서대로 함) |
 | `LOG_LEVEL` | 아니오 | 기본 `INFO` (대소문자 무관, DEBUG · INFO · WARNING · ERROR · CRITICAL) |
 | `PREPARE_ML_URL` · `PREPARE_ML_API_TOKEN` | 아니오 | 준비시간 예측 서버 주소 · 토큰(비밀). 둘 다 있어야 예측 호출 후보가 됨. **켜기 조건 3개(켜짐 · 허용 계정 · 코드북 판)는 env가 아니라 아래 서버 설정 표** |
+| `PURE_PREP_HISTORY_ENABLED` | 아니오 | `1`이면 순수 준비시간을 준비 시작 → 출발 기록으로 보정(Edge 비밀 `PURE_PREP_HISTORY_ENABLED`와 같음). 서버 설정 표 `pure_prep_apply_enabled` · `pure_prep_allowed_user_ids`가 허용하고 본인 동의가 있을 때만. 없으면 사용자가 설정한 값만 씀 |
 
 ## 예측 켜기 조건 — 서버 설정 표 (`app/shared/server_settings.py`, S7a · 완결점 2-3)
 

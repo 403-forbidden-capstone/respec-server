@@ -1,9 +1,9 @@
-"""서버 모드(server)에서 돌 작업 본문 — 본 레포 Edge `wake-check` · `suggestion-generate`의 index.ts를 옮긴 것 (기준 b140f70)
+"""서버 모드(server)에서 돌 작업 본문 — 본 레포 Edge `wake-check` · `suggestion-generate`의 index.ts를 옮긴 것 (기준 d5fa55cd)
 
 스케줄러가 부름 (앱이 부르지 않음): 키 확인(requireServiceCall · isServiceCall)은 Edge 쪽 일이라 여기엔 없음.
 돌려주는 값은 Edge 응답과 같은 JSON 모양 (dict):
   run_wake_check             → { checked, recorded, pushed, claimed, nudged, receipts: { checked, tokensRemoved, expired } }
-  run_suggestion_generate    → { candidates, created, skipped }
+  run_suggestion_generate    → { candidates, created, skipped, routine: { users, created, skipped } }
 `db`는 서비스 키 클라이언트(`app.shared.supabase.create_service_client()`, Edge의 createServiceClient와 같음).
 
 연결 자리 (아직 안 함 — 스케줄러 · jobs.py 모드 로직은 이 PR에서 안 바꿈):
@@ -18,6 +18,7 @@ from typing import Any
 
 from .shared.notify import NotifyOptions
 from .shared.push_receipts import run_receipt_check
+from .shared.routine_run import run_routine_suggest
 from .shared.suggest_run import run_suggest
 from .shared.supabase import Db
 from .shared.wake import run_wake_check as run_wake_check_body
@@ -49,5 +50,6 @@ async def run_wake_check(db: Db, now: datetime, *, push: NotifyOptions | None = 
 
 
 async def run_suggestion_generate(db: Db, now: datetime) -> dict[str, Any]:
-    """suggestion-generate/index.ts — 알람 조정 제안 만들기"""
-    return await run_suggest(db, now)
+    """suggestion-generate/index.ts — 알람 조정 제안 만들기, 이어서 루틴 제안 (같은 18:00, 예약 하나. 앞이 실패하면 뒤는 안 함)"""
+    alarm = await run_suggest(db, now)
+    return {**alarm, "routine": await run_routine_suggest(db, now)}

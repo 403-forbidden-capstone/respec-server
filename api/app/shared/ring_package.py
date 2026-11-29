@@ -1,7 +1,8 @@
-"""본 레포 supabase/functions/_shared/ring-package.ts의 서버판 (기준 b140f70) — 예약 꾸러미(RingPackage) 조립
+"""본 레포 supabase/functions/_shared/ring-package.ts의 서버판 (기준 d5fa55cd) — 예약 꾸러미(RingPackage) 조립
 
 alarm-commit이 돌려주고 앱이 그대로 알람 코어 schedule(pkg)에 넘김. 모양은 알람 코어 RingPackage와 같음(camelCase 그대로):
-  alarmId · type · atMillis · title · subtitle? · intensity · snoozeLimit · soundKey · vibration · departAt? · notice? · voiceText?
+  alarmId · type · atMillis · title · subtitle? · intensity · snoozeLimit · soundKey · vibration · voiceTone · departAt? · notice? · voiceText?
+voiceTone = 말소리 — 폰 AI 음성 시작 단계(약 CALM 1 · 중 NEUTRAL 2 · 강 DIRECT 3). 브리핑을 못 받아도 폰이 이 값으로 시작
 soundKey · vibration은 "해석된 값"을 모든 알람에 항상 실음 (D1 A). notice = 준비 · 출발 알림의 한 줄, voiceText = 기상 알람의 음성 문장 — 약속 알람만.
 """
 
@@ -14,7 +15,15 @@ from typing import Any
 
 from app.core.read import JS_WHITESPACE, js_trim
 from app.shared.calc.depart import depart_now
-from app.shared.calc.intensity import AXES_PICKER_ENABLED, sound_key_of, vibration_of
+from app.shared.calc.intensity import (
+    AXES_PICKER_ENABLED,
+    BASE_LEVEL,
+    LEVEL_FIELDS,
+    level_of_intensity,
+    level_of_voice_tone,
+    sound_key_of,
+    vibration_of,
+)
 from app.shared.calc.time import minutes_between
 from app.shared.js import from_ms, ms, parse_iso
 from app.shared.tz import format_ko_duration, format_ko_spoken_time, format_ko_time
@@ -121,6 +130,16 @@ def axes_of(a: Mapping[str, Any], axes_enabled: bool = AXES_PICKER_ENABLED) -> d
         "vibration": vibration_of(a.get("vibration") if axes_enabled else None, a["intensity"]),
         "voiceTone": a.get("voice_tone") if axes_enabled else None,
     }
+
+
+def voice_tone_of(a: Mapping[str, Any], axes_enabled: bool = AXES_PICKER_ENABLED) -> str:
+    """말소리 시작 단계에 쓸 값 — 축별 선택을 끄거나 칸이 비거나 모르는 값이면 전체 세기에서"""
+    level = level_of_voice_tone(a.get("voice_tone")) if axes_enabled else None
+    if level is None:
+        level = level_of_intensity(a.get("intensity"))
+    if level is None:
+        level = BASE_LEVEL
+    return LEVEL_FIELDS[level]["voiceTone"]
 
 
 def wake_voice_text(
@@ -251,6 +270,7 @@ def build_ring_packages(
             pkg["snoozeLimit"] = a["snooze_limit"]
         pkg["soundKey"] = axes["soundKey"]
         pkg["vibration"] = axes["vibration"]
+        pkg["voiceTone"] = voice_tone_of(a)
         if depart_at is not None:
             pkg["departAt"] = ms(depart_at)
         pkg.update(text_for(a))

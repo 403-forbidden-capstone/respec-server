@@ -1,10 +1,10 @@
-"""본 레포 supabase/functions/_shared/edit-run.ts의 서버판 (기준 b140f70) — appointment-edit이 DB를 읽고 쓰는 부분: 일정 고치기 · 지우기 · 되돌리기 · 공동 약속에서 빠지기
+"""본 레포 supabase/functions/_shared/edit-run.ts의 서버판 (기준 d5fa55cd) — appointment-edit이 DB를 읽고 쓰는 부분: 일정 고치기 · 지우기 · 되돌리기 · 공동 약속에서 빠지기
 
 계산(어떤 범위가 무엇을 하는가 · 바뀌는 알람 · 확인 · 7.1.3 재판정)은 edit.py(순수), 알람 시각 계산은 plan_core.compute_plan · commit_core.diff_alarms 그대로 (alarm-commit과 같은 규칙).
 라우터 없이 모듈로 빼서 가짜 DB로 시험함 (tests/shared/test_edit_run.py).
 읽기 · 쓰기 모두 부른 사람의 RLS 클라이언트(user_db)로 함 — 남의 약속은 애초에 안 보이고 못 고침. service 클라이언트는 셋뿐:
   (1) roll_attempts 정리 (service 전용 표) (2) 공동 약속을 지울 때 다른 참여자의 출발 · 도착 기록 확인 (RLS로는 내 참여만 보임)
-  (3) 공동 약속의 시각 · 장소를 만든 사람이 고칠 때 다른 참여자의 참여 조건 · 알람을 읽고 다시 계산해 씀(참여자별 user_id로 좁혀서) + 푸시 (9장)
+  (3) 공동 약속의 시각 · 장소를 그룹원이 고칠 때 다른 참여자의 참여 조건 · 알람을 읽고 다시 계산해 씀(참여자별 user_id로 좁혀서) + 푸시 (9장)
 supabase-js에는 트랜잭션이 없어 같은 요청을 다시 보내면 이어서 맞춰지는 순서로 씀:
   고치기 = (이후 모두면) 뒤 회차 지우기 → 참여 조건 → 알람 → 약속 행 마지막 / 지우기(이후 모두) = 뒤 회차 → 규칙 비우기 → 이 행 마지막
   약속 행을 마지막에 쓰는 이유: 앞에서 실패해도 약속 행이 안 바뀌어 있어 다시 보내면 고칠 것이 그대로 보임
@@ -25,7 +25,7 @@ from typing import Any
 
 from ..core.errors import AppError
 from .calc import SameDayWake, has_earlier_wake, is_evening_wake
-from .commit import summarize
+from .commit import is_place_pending, summarize
 from .commit_core import AlarmDiff, diff_alarms
 from .db import must
 from .edit import (
@@ -55,6 +55,7 @@ from .plan import (
     load_participant,
     load_prepare_stats,
     load_profile,
+    load_pure_prep_candidate,
     load_travel_samples,
 )
 from .plan_core import (
@@ -62,6 +63,7 @@ from .plan_core import (
     PlanInputs,
     compute_plan,
     first_prepare_minutes,
+    pure_prep_persistence_of,
     resolve_basics,
     without_friend_times,
 )
@@ -100,7 +102,7 @@ EditResponse = dict[str, Any]
 # ---------------------------------------------------------------------------
 
 APPOINTMENT_COLUMNS = f"{SERIES_APPOINTMENT_COLUMNS}, exception_kind"
-PARTICIPANT_COLUMNS = "participant_id, appointment_id, user_id, origin_name, origin_lat, origin_lng, transport_type, est_travel_minutes, travel_source, prepare_minutes, buffer_minutes, prepare_advance_minutes"
+PARTICIPANT_COLUMNS = "participant_id, appointment_id, user_id, origin_name, origin_lat, origin_lng, transport_type, est_travel_minutes, travel_source, prepare_minutes, prepare_value_source, buffer_minutes, prepare_advance_minutes, wake_detached"
 
 # Target = { appointment, participant, alarms } · DayRow = { appointment, participant, alarms } (모두 dict)
 Target = dict[str, Any]
@@ -337,24 +339,128 @@ async def _apply_alarm_diff(
     ]
 
 
+# 한 참여자의 참여 칸 · 알람을 쓰기 전 모습으로 되돌리는 함수 (#619) — 공동 약속 고치기에서 알람을 쓴 뒤 약속 행 쓰기(또는 다른 참여자 맞추기)가
+#   실패하면, 약속은 그대로인데 알람만 바뀐 채 남지 않게 함. service로 쓰되 그 사람의 user_id로 좁힘. 쓰기 전에 만들어 둠(참여 칸을 지금 읽음)
+Undo = Callable[[], Awaitable[None]]
+UNDO_PARTICIPANT_COLUMNS = (
+    "est_travel_minutes, travel_source, prepare_minutes, outing_prep_minutes, outing_prep_source, "
+    "outing_prep_model, wake_detached"
+)
+
+
+async def _undo_for(db: Db, participant_id: str, user_id: str, before: Sequence[dict[str, Any]]) -> Undo:
+    fields = must(
+        "participant snapshot",
+        await db.from_("appointment_participants")
+        .select(UNDO_PARTICIPANT_COLUMNS)
+        .eq("participant_id", participant_id)
+        .eq("user_id", user_id)
+        .maybe_single(),
+    )
+
+    async def undo() -> None:
+        if fields:
+            must(
+                "participant restore",
+                await db.from_("appointment_participants")
+                .update(fields)
+                .eq("participant_id", participant_id)
+                .eq("user_id", user_id),
+            )
+        current = await load_alarms(db, participant_id, user_id)
+        keep = {x["alarm_id"] for x in before}
+        added = [x["alarm_id"] for x in current if x["alarm_id"] not in keep]
+        if added:  # 새로 넣은 것부터 지워야 종류별 유일 제약에 안 걸림
+            must(
+                "alarms restore delete",
+                await db.from_("alarms").delete().in_("alarm_id", added).eq("user_id", user_id),
+            )
+        present = {x["alarm_id"] for x in current}
+        for x in before:
+            if x["alarm_id"] in present:
+                must(
+                    "alarms restore",
+                    await db.from_("alarms")
+                    .update({**x})
+                    .eq("alarm_id", x["alarm_id"])
+                    .eq("user_id", user_id),
+                )
+            else:
+                must("alarms restore insert", await db.from_("alarms").insert({**x}))
+
+    return undo
+
+
+async def _rollback(undos: Sequence[Undo]) -> None:
+    """되돌리기는 끝까지 해 봄 — 한 사람이 실패해도 나머지는 되돌리고, 원래 오류를 올리게 여기서는 던지지 않음 (로그만)"""
+    for undo in undos:
+        try:
+            await undo()
+        except Exception as e:  # noqa: BLE001
+            log.error("[appointment-edit] 알람 되돌리기 실패 %s", e)
+
+
 _ME: Any = object()  # "내 id가 기본값" 표시 (None은 만든 사람이 빈 약속을 뜻함)
 
 
 async def _update_row(
-    ctx: EditCtx, appointment_id: str, patch: dict[str, Any], creator_id: Any = _ME
+    ctx: EditCtx,
+    appointment_id: str,
+    patch: dict[str, Any],
+    creator_id: Any = _ME,
+    unchanged: Mapping[str, Any] | None = None,
 ) -> None:
-    """약속 행 고치기 — 내가 만든 행 하나가 정확히 고쳐져야 함"""
+    """약속 행 고치기 — 행 하나가 정확히 고쳐져야 함.
+    unchanged = 읽은 뒤 그사이 안 바뀌었어야 하는 칸(appointment_at · dest_name) — 공동 약속을 그룹원 여럿이 동시에 고칠 때 남의 고침을 덮지 않게(#619).
+    안 맞으면 CONFLICT"""
     if creator_id is _ME:
         creator_id = ctx.user_id
     query = ctx.user_db.from_("appointments").update(patch).eq("appointment_id", appointment_id)
+    if unchanged:
+        query = query.eq("appointment_at", unchanged["appointment_at"]).eq(
+            "dest_name", unchanged["dest_name"]
+        )
     query = query.is_("creator_id", None) if creator_id is None else query.eq("creator_id", creator_id)
     done = must("appointments update", await query.select("appointment_id"))
-    if len(done) != 1:
-        raise AppError("NOT_FOUND", "일정을 찾을 수 없어요")
+    if len(done) == 1:
+        return
+    if unchanged:
+        current = must(
+            "appointments reread",
+            await ctx.user_db.from_("appointments")
+            .select("appointment_at, dest_name")
+            .eq("appointment_id", appointment_id)
+            .maybe_single(),
+        )
+        if current and (
+            _ms_of(current["appointment_at"]) != _ms_of(unchanged["appointment_at"])
+            or current["dest_name"] != unchanged["dest_name"]
+        ):
+            raise AppError("CONFLICT", "다른 그룹원이 방금 이 약속을 고쳤어요. 새로 불러온 뒤 다시 해 주세요")
+    raise AppError("NOT_FOUND", "일정을 찾을 수 없어요")
+
+
+async def _row_has(ctx: EditCtx, appointment_id: str, wanted: Mapping[str, Any]) -> bool:
+    """약속 행의 제목 · 시각 · 장소 · 중요도가 지금 wanted와 같은지. 못 읽으면 False"""
+    result = await (
+        ctx.user_db.from_("appointments")
+        .select("title, appointment_at, dest_name, dest_lat, dest_lng, importance")
+        .eq("appointment_id", appointment_id)
+        .maybe_single()
+    )
+    if result.error or not result.data:
+        return False
+    patch = {
+        "title": wanted["title"],
+        "at": parse_iso(wanted["appointment_at"]),
+        "destination": {"name": wanted["dest_name"], "lat": wanted["dest_lat"], "lng": wanted["dest_lng"]},
+        "importance": wanted["importance"],
+    }
+    return not apply_patch(result.data, patch)["any"]
 
 
 async def _assert_group_member(ctx: EditCtx, row: dict[str, Any]) -> None:
-    """공동 약속을 고치거나 지우려면 지금 그 그룹에 참여 중이어야 함. 나갔거나 내보내진 만든 사람은 만든 사람 경로로 약속이 아직 보이고 editor_verdict도 통과하는데,
+    """공동 약속을 고치거나 지우려면 지금 그 그룹에 참여 중이어야 함 (#619 — 그룹원 누구나, 나간 사람은 못 함). 나갔거나 내보내진 만든 사람은 만든 사람 경로로 약속이 아직 보이고 editor_verdict도 통과하는데,
     약속 행 쓰기는 RLS가 막으므로(is_group_member) 그 전에 service로 다른 참여자의 알람을 먼저 바꾸는 일이 없게 쓰기 전에 확인함 (9장 PR 리뷰)"""
     if row.get("group_id") is None:
         return
@@ -374,7 +480,7 @@ async def _assert_group_member(ctx: EditCtx, row: dict[str, Any]) -> None:
 async def _delete_rows(ctx: EditCtx, appointment_ids: Sequence[str], creator_id: Any = _ME) -> list[str]:
     """약속 행들을 지움 (참여 조건 · 알람은 CASCADE). 돌려주는 값 = 지워지는 내 알람 id (폰에서 지울 예약)
 
-    creator_id = 지울 행의 만든 사람 — 내가 만든 약속은 내 id, 만든 사람이 비어 있는(탈퇴한) 공동 약속은 None (참여자가 지움, DB 정책 appointments_delete_creator가 참여 중인 그룹원에게만 열어 둠)
+    creator_id = 지울 행의 만든 사람(기록 칸 — 같은 행을 정확히 집으려고 조건에 씀). 남이 만든 · 만든 사람이 빈 공동 약속은 DB 정책 appointments_delete_creator가 참여 중인 그룹원에게 열어 둠
     """
     if creator_id is _ME:
         creator_id = ctx.user_id
@@ -402,13 +508,14 @@ async def _delete_rows(ctx: EditCtx, appointment_ids: Sequence[str], creator_id:
         else []
     )
     query = ctx.user_db.from_("appointments").delete().in_("appointment_id", id_list)
-    if creator_id is None:
-        # 만든 사람이 빈 약속은 RLS 정책(참여자 · 안 지난 약속)만이 조건을 걸어 막혀도 오류 없이 0행 — 지운 줄 알고 성공으로 돌려주지 않게 지운 행 수를 확인
-        gone = must("appointments delete", await query.is_("creator_id", None).select("appointment_id"))
+    if creator_id == ctx.user_id:
+        must("appointments delete", await query.eq("creator_id", creator_id))
+    else:
+        # 남이 만든 · 만든 사람이 빈 공동 약속은 RLS 정책(그룹원 · 안 지난 약속)이 막아도 오류 없이 0행 — 지운 줄 알고 성공으로 돌려주지 않게 지운 행 수를 확인
+        query = query.is_("creator_id", None) if creator_id is None else query.eq("creator_id", creator_id)
+        gone = must("appointments delete", await query.select("appointment_id"))
         if len(gone) != len(id_list):
             raise AppError("FORBIDDEN", "이 약속은 지울 수 없어요")
-    else:
-        must("appointments delete", await query.eq("creator_id", creator_id))
     return alarm_ids
 
 
@@ -520,8 +627,21 @@ async def _replan_for_wake(ctx: EditCtx, env: Env, row: DayRow, earlier_after: b
         return {"ok": False, "reason": "NO_TRAVEL"}
     profile, stats, late_count_4w = await asyncio.gather(env.profile(), env.stats(), env.late())
     tz = safe_time_zone(profile["timezone"])
+    pure = (
+        await load_pure_prep_candidate(
+            ctx.user_db,
+            ctx.user_id,
+            profile,
+            ctx.now,
+            _at(row["appointment"]["appointment_at"]),
+            allow_live_model=_allow_live_pure_model(row["participant"], row["alarms"]),
+        )
+        if row["appointment"].get("group_id") is None and row["participant"]["user_id"] == ctx.user_id
+        else None
+    )
     inputs = PlanInputs(
         now=ctx.now,
+        pure_prep_candidate=pure,
         # 기상이 붙는 쪽(ADD)은 "밀려서 없던" 일정이므로 기상을 더해 줌, 떨어지는 쪽(REMOVE)은 기존 종류 그대로 두고 기상만 빠짐 (inherited_kinds)
         draft=PlanDraft(
             kinds=inherited_kinds(row["alarms"], with_wake=not earlier_after, base_had_earlier_wake=True)
@@ -542,7 +662,13 @@ async def _replan_for_wake(ctx: EditCtx, env: Env, row: DayRow, earlier_after: b
     must(
         "appointment_participants update",
         await ctx.user_db.from_("appointment_participants")
-        .update({"prepare_minutes": plan.prepare["minutes"]})
+        .update(
+            {
+                "prepare_minutes": plan.prepare["minutes"],
+                **pure_prep_persistence_of(plan, inputs.pure_prep_candidate),
+                "wake_detached": _wake_detached(plan),
+            }
+        )
         .eq("participant_id", row["participant"]["participant_id"])
         .eq("user_id", ctx.user_id),
     )
@@ -567,17 +693,22 @@ async def _replan_for_wake(ctx: EditCtx, env: Env, row: DayRow, earlier_after: b
 # ---------------------------------------------------------------------------
 
 
-def _assert_editor(target: Target | None, ctx: EditCtx, verb: str) -> None:
-    verdict = editor_verdict(
-        row=target["appointment"] if target else None,
-        user_id=ctx.user_id,
-        participating=target is not None and target["participant"] is not None,
+def _wake_detached(plan: Any) -> bool:
+    """따로 울리는 기상(#624) — 기상 없는 계산인데 기상 알람이 있음"""
+    return not plan.with_wake and any(x["kind"] == "WAKE" for x in plan.chain)
+
+
+def _allow_live_pure_model(participant: Mapping[str, Any], alarms: Sequence[Mapping[str, Any]]) -> bool:
+    """일정 수정 · 기상 재판정 · 되돌리기에서도 같은 모델 조건 — 직접 넣은 준비 시간이나 직접 옮긴 기상 · 준비 알람이 늘 이김"""
+    return participant.get("prepare_value_source") != "MANUAL" and not any(
+        a["alarm_type"] in ("WAKE", "PREPARE") and a["time_source"] == "MANUAL" for a in alarms
     )
+
+
+def _assert_editor(target: Target | None, ctx: EditCtx) -> None:
+    verdict = editor_verdict(row=target["appointment"] if target else None, user_id=ctx.user_id)
     if verdict == "NOT_VISIBLE":
         raise AppError("NOT_FOUND", "일정을 찾을 수 없어요")
-    if verdict == "NOT_CREATOR":
-        # L6 안건후보: 공동 약속을 참여만 한 사람이 고치기 · 지우기를 하면 기본안 = 거절 (만든 사람만). 참여자는 "나는 빠지기"(LEAVE)
-        raise AppError("FORBIDDEN", f"공동 약속은 만든 사람만 {verb} 수 있어요. 나는 빠지기를 써 주세요")
 
 
 async def _replan_for(
@@ -594,7 +725,7 @@ async def _replan_for(
     new_at: datetime,
     tz: str,
 ) -> dict[str, Any]:
-    """고친 약속으로 한 참여자의 알람을 다시 계산함 (쓰지는 않음). 부른 사람(만든 사람)과 공동 약속의 다른 참여자가 같은 계산을 씀 — 다른 참여자는 ctx를 그 사람 몫(user_id · user_db)으로 바꿔서 부름
+    """고친 약속으로 한 참여자의 알람을 다시 계산함 (쓰지는 않음). 부른 사람(고친 그룹원)과 공동 약속의 다른 참여자가 같은 계산을 씀 — 다른 참여자는 ctx를 그 사람 몫(user_id · user_db)으로 바꿔서 부름
     장소가 바뀌면 길찾기를 새로 부르고 안 되면 ROUTE_UNAVAILABLE을 던짐(호출한 쪽이 처리)"""
     warnings: list[EditWarning] = []
     patched_row = {**row, **patched["next"], "recurrence_rule": row["recurrence_rule"]}
@@ -643,8 +774,21 @@ async def _replan_for(
     plan_alarms = (
         without_friend_times(alarms) if patched["changed"]["at"] or patched["changed"]["place"] else alarms
     )
+    pure = (
+        await load_pure_prep_candidate(
+            ctx.user_db,
+            ctx.user_id,
+            profile,
+            ctx.now,
+            new_at,
+            allow_live_model=_allow_live_pure_model(participant, plan_alarms),
+        )
+        if patched_row.get("group_id") is None and participant["user_id"] == ctx.user_id
+        else None
+    )
     inputs = PlanInputs(
         now=ctx.now,
+        pure_prep_candidate=pure,
         draft=PlanDraft(
             # 그날 첫 일정이 바뀌면 기상이 붙고 떨어짐 (7.1.3). 직접 고른 알람 시각은 같은 날이면 그대로 · 날짜가 바뀌면 날짜만 따라감
             #   L6 안건후보: 일정 시각을 옮길 때 직접 고른 알람 시각 기본안 = 같은 날이면 유지 · 날짜가 바뀌면 날짜만 따라감 (앱 가짜 모드와 같음)
@@ -674,10 +818,16 @@ async def _replan_for(
     diff = diff_alarms(plan, alarms, now=ctx.now, replace_existing=True)
     changes = alarm_changes(alarms, [*[u["patch"] for u in diff.update], *diff.insert])
     warnings.extend(_warning(w) for w in plan.warnings if w["code"] == "PAST_ALARM_DISABLED")
-    return {"plan": plan, "diff": diff, "changes": changes, "warnings": warnings}
+    return {
+        "plan": plan,
+        "pure_prep_candidate": inputs.pure_prep_candidate,
+        "diff": diff,
+        "changes": changes,
+        "warnings": warnings,
+    }
 
 
-# 공동 약속의 시각 · 장소를 만든 사람이 고쳤을 때 다른 참여자들의 알람을 다시 계산해 씀 — 각자의 출발지 · 수단 · 준비 시간으로 (9-14).
+# 공동 약속의 시각 · 장소를 그룹원이 고쳤을 때 다른 참여자들의 알람을 다시 계산해 씀 — 각자의 출발지 · 수단 · 준비 시간으로 (9-14).
 #   앞당김과 5분 미만 늦춤은 바로 쓰고, 5분 이상 늦춰지면 그 사람이 확인할 때까지 보류(D67, 9-11 · 9-12 — 그 사람 앱이 푸시의 needsConfirm을 보고 alarm-commit 미리 보기로 다시 계산해 묻고 저장)
 #   이미 울린 알람은 안 건드림(9-16). 계산을 못 한 사람(길찾기 안 됨 · 계산 불가)은 약속 시각이 안 바뀌었거나 5분 이상 늦춰지면 기존 알람을 그대로 두고 경고 · 확인 알림만(9-17), 앞당김 · 5분 미만 늦춤이면 알람을 약속이 옮겨진 만큼 같이 옮김(약속 행을 쓴 뒤, X-APPT-03). 사람 이름은 응답에 넣지 않음
 #   service 클라이언트로 읽고 쓰되 모든 조회를 그 참여자의 user_id로 좁힘(ctx를 그 사람 몫으로 바꿔서 같은 함수를 부름). DB 오류는 올리고(같은 요청을 다시 보내면 이어서 맞춰짐), 계산 못 하는 사람만 건너뜀
@@ -756,6 +906,7 @@ async def _sync_one(
     ctx: EditCtx,
     a: dict[str, Any],
     p: dict[str, Any],
+    undos: list[Undo],
 ) -> dict[str, Any]:
     row, patched, old_at, new_at = a["row"], a["patched"], a["old_at"], a["new_at"]
     pctx = replace(ctx, user_id=p["user_id"], user_db=ctx.service)
@@ -819,6 +970,8 @@ async def _sync_one(
         )
         if needs_confirm(changes):
             return {"userId": p["user_id"], "kind": "HELD"}
+        # 쓰기 전 모습 — 요청이 뒤에서 실패하면 되돌림 (#619)
+        undos.append(await _undo_for(ctx.service, p["participant_id"], p["user_id"], alarms))
         must(
             "appointment_participants update",
             await ctx.service.from_("appointment_participants")
@@ -827,6 +980,8 @@ async def _sync_one(
                     "est_travel_minutes": made["plan"].travel_minutes,
                     "travel_source": source,
                     "prepare_minutes": made["plan"].prepare["minutes"],
+                    **pure_prep_persistence_of(made["plan"], made["pure_prep_candidate"]),
+                    "wake_detached": _wake_detached(made["plan"]),
                 }
             )
             .eq("participant_id", p["participant_id"])
@@ -836,7 +991,7 @@ async def _sync_one(
         return {"userId": p["user_id"], "kind": "UPDATED"}
     except Exception as e:
         # 계산을 못 하는 사람(길찾기 장애 · 계산 결과가 맞지 않음)은 알람을 같이 옮기거나(shifted) 그대로 두고 경고. DB 오류 같은 나머지는 요청 전체를 실패로 올림 —
-        #   이 시점에 약속 행은 아직 안 바뀌어 있어 같은 요청을 다시 보내면 이어서 맞춰짐 (이미 맞춘 사람은 바뀔 것이 없음 — 같이 옮기는 쓰기는 약속 행 뒤에 해서 이 약속을 깨지 않음)
+        #   update_appointment가 그때까지 쓴 알람(나 · 이미 맞춘 참여자)을 되돌리므로 약속 · 알람 모두 고치기 전 그대로 (#619). 같은 요청을 다시 보내면 처음부터 다시 맞춤
         if not isinstance(e, AppError) or e.code not in ("ROUTE_UNAVAILABLE", "UNPROCESSABLE"):
             raise
         moved = shifted()  # 약속 시각이 바뀌었으면 알람을 같이 옮김 — 약속을 앞당겼는데 알람이 새 약속 뒤에 남지 않게 (X-APPT-03)
@@ -855,7 +1010,7 @@ async def _sync_one(
         }
 
 
-async def _sync_other_participants(ctx: EditCtx, a: dict[str, Any]) -> dict[str, Any]:
+async def _sync_other_participants(ctx: EditCtx, a: dict[str, Any], undos: list[Undo]) -> dict[str, Any]:
     """held = 푸시에 needsConfirm: true를 실을 사람 — 서버가 아직 맞추지 못했거나 정확히 계산하지 못한 사람(보류 · 계산 못 함 · 지난번 간격으로 옮김). 그 사람 폰이 미리 보기로 다시 계산해 묻고 저장함
     finish() = 약속 행을 쓴 뒤 부르는 마무리 — 계산을 못 해 같이 옮기기로 한 사람의 알람을 쓰고, 쓰기가 안 되면(DB 오류) 그 사람은 알람 그대로 + 경고 · 확인 알림으로 내림 (이미 약속이 바뀐 뒤라 요청을 실패로 돌리지 않음)"""
     row = a["row"]
@@ -886,7 +1041,7 @@ async def _sync_other_participants(ctx: EditCtx, a: dict[str, Any]) -> dict[str,
     for i in range(0, len(others), SYNC_CONCURRENCY):
         # return_exceptions: 한 명이 실패해도 같은 묶음의 쓰기가 끝난 뒤에 오류를 올림 (요청이 끝난 뒤에 남은 쓰기가 돌지 않게)
         settled = await asyncio.gather(
-            *[_sync_one(ctx, a, p) for p in others[i : i + SYNC_CONCURRENCY]], return_exceptions=True
+            *[_sync_one(ctx, a, p, undos) for p in others[i : i + SYNC_CONCURRENCY]], return_exceptions=True
         )
         failed = next((r for r in settled if isinstance(r, BaseException)), None)
         if failed is not None:
@@ -931,7 +1086,7 @@ async def _sync_other_participants(ctx: EditCtx, a: dict[str, Any]) -> dict[str,
 
 
 async def _plan_group_push_safe(ctx: EditCtx, row: dict[str, Any]) -> dict[str, Any]:
-    """공동 약속 푸시(GROUP_APPT_CHANGED) — 받는 사람은 DB 함수 plan_group_push가 정함(보낸 사람이 만든 사람이고 아직 안 지난 약속일 때만). 푸시가 안 가도 고치기 · 지우기는 이미 끝난 일이라 오류로 만들지 않고 경고만"""
+    """공동 약속 푸시(GROUP_APPT_CHANGED) — 받는 사람은 DB 함수 plan_group_push가 정함(보낸 사람이 그 그룹에 참여 중이고 아직 안 지난 약속일 때만). 푸시가 안 가도 고치기 · 지우기는 이미 끝난 일이라 오류로 만들지 않고 경고만"""
     try:
         plan = await plan_group_push(
             ctx.service,
@@ -994,7 +1149,7 @@ async def _push_group_change(
 
 async def update_appointment(ctx: EditCtx, req: EditRequest) -> EditResponse:
     target = await _load_target(ctx, req["appointment_id"])
-    _assert_editor(target, ctx, "고칠")
+    _assert_editor(target, ctx)
     assert target is not None
     await _assert_group_member(ctx, target["appointment"])
     row, participant, alarms = target["appointment"], target["participant"], target["alarms"]
@@ -1071,8 +1226,22 @@ async def update_appointment(ctx: EditCtx, req: EditRequest) -> EditResponse:
 
     # ---- 알람 다시 계산 (시각 · 장소 · 중요도가 바뀔 때만) ----
     plan: Any = None
+    pure_candidate: dict[str, Any] | None = None
     diff: Any = None
-    if participant and patched["affects_alarms"]:
+    # 장소 미확정 일정(commit_place_pending)은 장소가 정해질 때까지 알람을 계산하지 않음 — 이동시간을 구할 길이 없어 시각만 바꿔도 ROUTE_UNAVAILABLE로 막혔음.
+    #   처음 장소를 정하면 이동시간만 계산해 저장하고(알람 종류는 기존 그대로 = 없음), 알람은 알람 설정에서 미리 보고 저장하게 알림 — 확인 없이 알람을 만들지 않음
+    next_row = {**row, **patched["next"]}
+    pending_now = is_place_pending(next_row) and (
+        participant is None or participant.get("est_travel_minutes") is None
+    )  # 이동시간을 직접 넣어 둔 일정은 예전처럼 다시 계산
+    if is_place_pending(row) and not is_place_pending(next_row):
+        result["warnings"].append(
+            {
+                "code": "PLACE_SET_ALARMS_PENDING",
+                "message": "장소를 정했어요. 알람 설정에서 기상 · 준비 · 출발 알람을 확인하고 저장해 주세요",
+            }
+        )
+    if participant and patched["affects_alarms"] and not pending_now:
         made = await _replan_for(
             ctx,
             env,
@@ -1087,6 +1256,7 @@ async def update_appointment(ctx: EditCtx, req: EditRequest) -> EditResponse:
             tz=tz,
         )
         plan = made["plan"]
+        pure_candidate = made["pure_prep_candidate"]
         diff = made["diff"]
         result["changes"] = made["changes"]
         result["warnings"].extend(made["warnings"])
@@ -1102,58 +1272,84 @@ async def update_appointment(ctx: EditCtx, req: EditRequest) -> EditResponse:
             }
 
     # ---- 쓰기 ----
+    # 공동 약속은 알람(내 것 · 다른 참여자 것)을 쓰기 전에 약속 행을 고칠 수 있는지 RLS로 먼저 확인 — 같은 값으로 고쳐 보는 것이라 바뀌는 것 없음.
+    #   위 검사(그룹 참여 · 하루 경계)와 DB 정책이 어긋나도 약속은 그대로인데 다른 참여자의 알람만 바뀌는 일이 없게 (#619)
+    if group:
+        await _update_row(ctx, row["appointment_id"], {"title": row["title"]}, row.get("creator_id"))
     canceled: list[str] = []
     if later_ids:
         canceled.extend(await _delete_rows(ctx, later_ids))
         result["deleted_appointment_ids"] = later_ids
 
     after = alarms
-    if participant and plan is not None and diff is not None:
-        chosen = plan.travel.chosen
-        must(
-            "appointment_participants update",
-            await ctx.user_db.from_("appointment_participants")
-            .update(
-                {
-                    "est_travel_minutes": plan.travel_minutes,
-                    "travel_source": chosen.source if chosen is not None else None,
-                    "prepare_minutes": plan.prepare["minutes"],
-                }
+    # 공동 약속: 아래 알람 쓰기 뒤 어디서든 실패하면(다른 참여자 맞추기 · 약속 행 쓰기) 내 것과 다른 참여자 것을 모두 쓰기 전으로 되돌림 (#619)
+    undos: list[Undo] = []
+    if group and participant and plan is not None and diff is not None:
+        undos.append(await _undo_for(ctx.service, participant["participant_id"], ctx.user_id, alarms))
+    sync: dict[str, Any] | None = None
+    try:
+        if participant and plan is not None and diff is not None:
+            chosen = plan.travel.chosen
+            must(
+                "appointment_participants update",
+                await ctx.user_db.from_("appointment_participants")
+                .update(
+                    {
+                        "est_travel_minutes": plan.travel_minutes,
+                        "travel_source": chosen.source if chosen is not None else None,
+                        "prepare_minutes": plan.prepare["minutes"],
+                        **pure_prep_persistence_of(plan, pure_candidate),
+                        "wake_detached": _wake_detached(plan),
+                    }
+                )
+                .eq("participant_id", participant["participant_id"])
+                .eq("user_id", ctx.user_id),
             )
-            .eq("participant_id", participant["participant_id"])
-            .eq("user_id", ctx.user_id),
-        )
-        after = await _apply_alarm_diff(ctx, participant["participant_id"], diff, alarms)
-        canceled.extend(canceled_alarm_ids(before=alarms, after=after))
+            after = await _apply_alarm_diff(ctx, participant["participant_id"], diff, alarms)
+            canceled.extend(canceled_alarm_ids(before=alarms, after=after))
 
-    # 공동 약속: 만든 사람이 시각 · 장소를 고치면 다른 참여자의 알람도 다시 계산함. 약속 행을 쓰기 전에 해서 실패해도 같은 요청을 다시 보내면 이어서 맞춰지게 함 (9-10 ~ 9-17 · 9-43)
-    sync = (
-        await _sync_other_participants(
-            ctx, {"row": row, "patched": patched, "old_at": old_at, "new_at": new_at}
+        # 공동 약속: 그룹원이 시각 · 장소를 고치면 다른 참여자의 알람도 다시 계산함. 약속 행을 쓰기 전에 함 — 실패하면 아래 except가 쓴 것을 되돌림 (9-10 ~ 9-17 · 9-43 · #619)
+        sync = (
+            await _sync_other_participants(
+                ctx, {"row": row, "patched": patched, "old_at": old_at, "new_at": new_at}, undos
+            )
+            if group and (patched["changed"]["at"] or patched["changed"]["place"])
+            else None
         )
-        if group and (patched["changed"]["at"] or patched["changed"]["place"])
-        else None
-    )
 
-    row_patch: dict[str, Any] = {**patched["next"]}
-    if effect["mark"] == "EDITED":
-        row_patch["exception_kind"] = "EDITED"
-    if effect["mark"] == "CLEAR":
-        row_patch["exception_kind"] = None
-    if effect["rule"]["kind"] == "SET":
-        row_patch["recurrence_rule"] = effect["rule"]["value"]
-    if effect["rule"]["kind"] == "CLEAR_ALL":
-        # 반복 끔: 앞 회차가 기준이 되어 roll이 다시 만들지 않도록 묶음 모든 행의 규칙을 비움 (지난 행은 기록으로 남음)
-        must(
-            "appointments rule clear",
-            await ctx.user_db.from_("appointments")
-            .update({"recurrence_rule": None})
-            .eq("creator_id", ctx.user_id)
-            .eq("series_id", row["series_id"])
-            .not_("recurrence_rule", "is", None),
-        )
-        row_patch["recurrence_rule"] = None
-    await _update_row(ctx, row["appointment_id"], row_patch, row.get("creator_id"))
+        row_patch: dict[str, Any] = {**patched["next"]}
+        if effect["mark"] == "EDITED":
+            row_patch["exception_kind"] = "EDITED"
+        if effect["mark"] == "CLEAR":
+            row_patch["exception_kind"] = None
+        if effect["rule"]["kind"] == "SET":
+            row_patch["recurrence_rule"] = effect["rule"]["value"]
+        if effect["rule"]["kind"] == "CLEAR_ALL":
+            # 반복 끔: 앞 회차가 기준이 되어 roll이 다시 만들지 않도록 묶음 모든 행의 규칙을 비움 (지난 행은 기록으로 남음)
+            must(
+                "appointments rule clear",
+                await ctx.user_db.from_("appointments")
+                .update({"recurrence_rule": None})
+                .eq("creator_id", ctx.user_id)
+                .eq("series_id", row["series_id"])
+                .not_("recurrence_rule", "is", None),
+            )
+            row_patch["recurrence_rule"] = None
+        try:
+            await _update_row(
+                ctx, row["appointment_id"], row_patch, row.get("creator_id"), unchanged=row if group else None
+            )
+        except AppError as exc:
+            # 서버만의 처리(본 레포 TS에는 없음): PostgREST 제한 시간(3초)에 걸려 응답만 잃은 쓰기는 약속 행이 이미 바뀌었을 수 있음 —
+            #   그때 알람을 되돌리면 약속과 알람이 어긋나고 다시 보내도 안 고쳐짐. 다시 읽어 새 값이면 저장된 것으로 보고 이어 감.
+            #   0행 거절(CONFLICT · NOT_FOUND)은 안 써진 것이라 그대로 되돌림. 다시 읽기도 실패하면 되돌림
+            lost = exc.code == "INTERNAL" and undos
+            if not (lost and await _row_has(ctx, row["appointment_id"], patched["next"])):
+                raise
+            log.warning("[appointment-edit] 약속 쓰기의 응답을 잃었지만 저장돼 있어 이어 감")
+    except Exception:
+        await _rollback(undos)
+        raise
     if sync:
         await sync[
             "finish"
@@ -1289,7 +1485,7 @@ async def delete_appointment(ctx: EditCtx, req: EditRequest) -> EditResponse:
             "mode": "NONE",
             "deleted_appointment_ids": [],
         }
-    _assert_editor(target, ctx, "지울")
+    _assert_editor(target, ctx)
     await _assert_group_member(ctx, target["appointment"])
     row, alarms = target["appointment"], target["alarms"]
 
@@ -1316,12 +1512,8 @@ async def delete_appointment(ctx: EditCtx, req: EditRequest) -> EditResponse:
 
     env = Env(ctx)
     at = _at(row["appointment_at"])
-    # 만든 사람이 비어 있는 공동 약속은 안 지난 약속만 지움 (DB 정책 appointments_delete_creator · 고치기와 같은 하루 경계, X-APPT-01). 정책이 막으면 0행이라 오류 없이 성공처럼 보이므로 먼저 거절
-    if (
-        group
-        and row.get("creator_id") is None
-        and ms(at) < ms(_range(local_day_range(ctx.now, await env.tz()))[0])
-    ):
+    # 공동 약속은 안 지난 약속만 지움 (DB 정책 appointments_delete_creator · 고치기와 같은 하루 경계, X-APPT-01 · #619). 정책이 막으면 0행이라 오류 없이 성공처럼 보이므로 먼저 거절
+    if group and ms(at) < ms(_range(local_day_range(ctx.now, await env.tz()))[0]):
         raise AppError("UNPROCESSABLE", "지난 약속이에요", {"reason": "PAST_APPOINTMENT"})
     canceled: list[str] = []
     later_ids: list[str] = []
@@ -1366,8 +1558,8 @@ async def delete_appointment(ctx: EditCtx, req: EditRequest) -> EditResponse:
         result["deleted_appointment_ids"] = [*later_ids, row["appointment_id"]]
         await _clear_attempts(ctx, row, "all")
     else:
-        # 한 번짜리 · 공동 약속(만든 사람) — 약속 + 참여 + 알람. 공동 약속은 다른 참여자의 참여 · 알람도 같이 사라짐(CASCADE)
-        #   L6 안건후보: 공동 약속 지우기 기본안 = 만든 사람이 지우면 약속 전체가 지워짐. 다른 참여자의 폰 예약은 그 사람의 다음 맞추기(reconcile)에서 정리 (변경 알림은 L3 S2 뒤)
+        # 한 번짜리 · 공동 약속 — 약속 + 참여 + 알람. 공동 약속은 다른 참여자의 참여 · 알람도 같이 사라짐(CASCADE)
+        #   공동 약속은 그룹원 누구나 지우고(#619) 지우면 약속 전체가 지워짐. 다른 참여자의 폰 예약은 그 사람의 다음 맞추기(reconcile)에서 정리 (변경 알림은 L3 S2 뒤)
         #   공동 약속의 받는 사람(참여자)은 지우기 전에 정해 두고 지운 뒤에 '취소됐어요' 푸시를 보냄 — 받은 폰이 그 약속의 알람을 지움 (9-20). 지난 약속은 알릴 일이 없음
         planned = (
             await _plan_group_push_safe(ctx, row)
@@ -1405,7 +1597,7 @@ async def restore_appointment(ctx: EditCtx, req: EditRequest) -> EditResponse:
     target = await _load_target(ctx, req["appointment_id"])
     if not target:
         return {**_common(req["appointment_id"]), "restored": False, "reason": "NOT_FOUND"}
-    _assert_editor(target, ctx, "고칠")
+    _assert_editor(target, ctx)
     row, participant, existing_alarms = target["appointment"], target["participant"], target["alarms"]
     if row.get("exception_kind") != "CANCELED":
         return {
@@ -1439,9 +1631,22 @@ async def restore_appointment(ctx: EditCtx, req: EditRequest) -> EditResponse:
     profile, stats, late_count_4w = await asyncio.gather(env.profile(), env.stats(), env.late())
     # 지운 알람의 종류 · 직접 고른 시각은 남아 있지 않음 → 계산된 알람 전부를 자동 값으로 다시 만듦
     # 이미 만들다 만 알람이 있으면(알람은 만들었는데 표시 쓰기가 실패한 뒤 다시 보낸 경우) 그 알람을 기준으로 이어서 맞춤 — 없는 것처럼 다시 넣으면 유일 제약에 걸려 영영 CONFLICT
+    pure = (
+        await load_pure_prep_candidate(
+            ctx.user_db,
+            ctx.user_id,
+            profile,
+            ctx.now,
+            at,
+            allow_live_model=_allow_live_pure_model(participant, existing_alarms),
+        )
+        if row.get("group_id") is None and participant["user_id"] == ctx.user_id
+        else None
+    )
     plan = compute_plan(
         PlanInputs(
             now=ctx.now,
+            pure_prep_candidate=pure,
             draft=PlanDraft(),
             profile=profile,
             appointment=row,
@@ -1459,6 +1664,13 @@ async def restore_appointment(ctx: EditCtx, req: EditRequest) -> EditResponse:
         detail = check.get("detail") if isinstance(check, Mapping) else getattr(check, "detail", None)
         raise AppError("UNPROCESSABLE", check["message"], {"reason": check["reason"], **(detail or {})})
     diff = diff_alarms(plan, existing_alarms, now=ctx.now, replace_existing=False)
+    must(
+        "appointment_participants restore pure-prep provenance",
+        await ctx.user_db.from_("appointment_participants")
+        .update({**pure_prep_persistence_of(plan, pure), "wake_detached": _wake_detached(plan)})
+        .eq("participant_id", participant["participant_id"])
+        .eq("user_id", ctx.user_id),
+    )
     after = await _apply_alarm_diff(ctx, participant["participant_id"], diff, existing_alarms)
     await _update_row(ctx, row["appointment_id"], {"exception_kind": "EDITED"})
 
@@ -1482,20 +1694,13 @@ async def restore_appointment(ctx: EditCtx, req: EditRequest) -> EditResponse:
 
 
 async def leave_shared_appointment(ctx: EditCtx, req: EditRequest) -> EditResponse:
-    """내 참여 조건과 내 알람만 지움 — 약속은 다른 참여자에게 그대로. 만든 사람은 못 빠짐(지워야 함). 되살리기 없음"""
+    """내 참여 조건과 내 알람만 지움 — 약속은 다른 참여자에게 그대로. 만든 사람도 빠질 수 있음(#619 — 만든 사람은 기록일 뿐). 되살리기 없음"""
     target = await _load_target(ctx, req["appointment_id"])
     if not target:
         return {**_common(req["appointment_id"]), "left": False}
     row, participant, alarms = target["appointment"], target["participant"], target["alarms"]
     if row.get("group_id") is None:
         raise AppError("UNPROCESSABLE", "공동 약속이 아니에요", {"reason": "NOT_SHARED"})
-    # L6 안건후보: 만든 사람이 빠지려 할 때 기본안 = 막고 "지워 주세요" 안내 (앱 가짜 모드와 같음)
-    if row.get("creator_id") == ctx.user_id:
-        raise AppError(
-            "UNPROCESSABLE",
-            "내가 만든 공동 약속은 빠질 수 없어요. 지워 주세요",
-            {"reason": "CREATOR_CANNOT_LEAVE"},
-        )
     if not participant:
         return {
             **_common(row["appointment_id"]),
