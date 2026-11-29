@@ -9,7 +9,7 @@ raw.githubusercontent.com에서 받아 지문 · 모양을 확인하고 메모�
   · 실패(표 · 내려받기 · 검사)하면 그 지점은 직전에 쓰던 판 그대로, 처음부터 실패면 이미지에 든 판(`app/ai/prompts`)
   · 값이 비었거나 · 줄이 없거나 · 지점이 빠지면 이미지에 든 판 (되돌리기)
   · 받아들이는 판: 지문 일치 · 머리말 id.version = name · 그 지점의 출력 스키마 · 템플릿 변수가 이미지 판에 있는 것만
-    (새 변수 · 새 스키마가 필요한 판은 코드를 바꿔 배포해야 함)
+    (이미지 판이 구간 안에서만 쓰는 변수는 그 구간 안에서만. 새 변수 · 새 스키마가 필요한 판은 코드를 바꿔 배포해야 함)
   · 지금 판과 바뀐 기록(최근 PROMPT_HISTORY개, 배포하면 비움)은 `/ops/summary`의 llm_gateway.prompts.
     호출마다 쓴 판은 ai_calls.prompt_version에 남음
 """
@@ -35,7 +35,7 @@ from ..shared.js import to_iso
 from ..shared.supabase import create_service_client
 from .points import POINT_IDS, POINTS
 from .prompts import Prompt, bundle_info, bundled_prompt, parse_prompt_md
-from .render import RenderError, template_vars
+from .render import RenderError, template_paths
 
 log = logging.getLogger("respec.ai")
 
@@ -116,10 +116,12 @@ def check_prompt(point: str, pin: Pin, content: bytes) -> Prompt:
     if not prompt.system.strip():
         raise PromptError("BAD_FILE")
     try:
-        extra = set(template_vars(prompt.user)) - set(template_vars(bundled_prompt(point).user))
+        used = template_paths(prompt.user)
     except RenderError:
         raise PromptError("BAD_TEMPLATE") from None
-    if extra:
+    # 쓰는 자리마다: 이미지 판도 그 이름을 같거나 더 바깥 구간에서 씀 — 코드가 그 값을 줄 때만 보이는 자리여야 함
+    known = template_paths(bundled_prompt(point).user)
+    if not all(any(name == n and needed <= inside for n, needed in known) for name, inside in used):
         raise PromptError("UNKNOWN_VARS")
     return prompt
 

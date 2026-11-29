@@ -177,6 +177,39 @@ def test_받는_판의_변수는_이미지_판_안이면_빠져도_됨():
     assert check_prompt("T1", pin_for(content, "T1.v2"), content).user == "{{context}}"
 
 
+@pytest.mark.parametrize(
+    ("user", "ok"),
+    [
+        ("{{target_line}}{{#mode_hybrid}}{{rule_block}}{{/mode_hybrid}}", True),
+        (
+            "{{#mode_hybrid}}{{#mode_hybrid}}{{rule_block}} {{target_line}}{{/mode_hybrid}}{{/mode_hybrid}}",
+            True,
+        ),
+        ("{{rule_block}}", False),  # 구간 밖 — 통계 방식에서는 값이 없을 수 있음
+        ("{{#mode_stats}}{{rule_block}}{{/mode_stats}}", False),
+        ("{{^mode_hybrid}}{{rule_block}}{{/mode_hybrid}}", False),
+    ],
+)
+def test_구간_안에서만_쓰던_변수는_구간_안에서만(user, ok):
+    meta = bundled_prompt("E4")
+    content = (
+        f"---\nid: ASSIST_E4\nversion: v9\nschema: {meta.meta['schema']}\n---\n## system\nS\n## user\n{user}\n"
+    ).encode()
+    pin = pin_for(content, "ASSIST_E4.v9")
+    if ok:
+        assert check_prompt("E4", pin, content).version == "v9"
+    else:
+        with pytest.raises(PromptError, match="UNKNOWN_VARS"):
+            check_prompt("E4", pin, content)
+
+
+@pytest.mark.parametrize("point", ["T1", "T2F", "T2", "T3", "T4", "T5", "E4"])
+def test_이미지에_든_판은_스스로_통과(point):
+    name = bundle_info()["points"][point]["name"]
+    content = (BUNDLE_DIR / f"{name}.md").read_bytes().replace(b"\r\n", b"\n")
+    assert check_prompt(point, pin_for(content, name), content).name == name
+
+
 # --- 저장소 ---
 
 
