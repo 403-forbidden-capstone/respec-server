@@ -47,6 +47,8 @@ class MlConfig(TypedDict):
 
 
 ML_TIMEOUT_DEFAULT_MS = 1500  # 시간 제한 1,500ms (원본 기본값)
+# 예측 서버를 HTTPS 없이 부를 수 있는 호스트. 점 없는 이름 전부가 아니라 아래 이름만 (본 레포 Edge 검사에는 prepare-ml 없음 — Edge는 HTTPS만 씀)
+PLAIN_HTTP_HOSTS = ("localhost", "127.0.0.1", "host.docker.internal", "prepare-ml")
 
 # Production inference is restricted to explicitly approved test user UUIDs.
 # Empty or malformed allowlists fail closed, even when PREPARE_ML_ENABLED=1.
@@ -170,14 +172,15 @@ def build_ml_request(
 
 
 def valid_ml_endpoint(url: str) -> bool:
-    """Local HTTP only for developer-controlled loopback/host Docker. Hosted servers cannot reach your Mac's 127.0.0.1."""
+    """HTTPS, 또는 서버 밖으로 안 나가는 곳만 HTTP — 개발용 루프백 · 호스트 Docker와
+    같은 compose 네트워크의 예측 서버(prepare-ml, deploy/compose.yml의 서비스 이름)."""
     try:
         u = urlsplit(url)
         if u.scheme not in ("http", "https") or not u.hostname:
             return False
         if u.username or u.password or u.query or u.fragment:
             return False
-        return u.scheme == "https" or u.hostname in ("localhost", "127.0.0.1", "host.docker.internal")
+        return u.scheme == "https" or u.hostname in PLAIN_HTTP_HOSTS
     except ValueError:
         return False
 

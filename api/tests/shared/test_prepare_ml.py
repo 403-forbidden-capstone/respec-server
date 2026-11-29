@@ -8,6 +8,7 @@ import json
 from datetime import UTC, datetime
 
 import httpx
+import pytest
 
 from app.shared.prepare_ml import (
     approved_ml_profile,
@@ -120,6 +121,60 @@ def test_rejects_remote_plain_http_and_disabled_flag_prevents_fetch():
         200, json={"model": "c1_mae", "minutes": 999, "prediction_type": "point"}
     )
     assert run_predict(request, cfg, out_of_range) is None
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://prepare-ml:8091",  # deploy/compose.yml의 서비스 이름 (실서버 PREPARE_ML_URL)
+        "http://prepare-ml:8091/",
+        "http://localhost:8091",
+        "http://127.0.0.1:8091",
+        "http://host.docker.internal:8091",
+        "https://remote.example.com",
+    ],
+)
+def test_allowed_endpoints(url):
+    """(서버판) https · 루프백 · 호스트 Docker · compose 안 예측 서버"""
+    assert valid_ml_endpoint(url) is True
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://remote.example.com",
+        "http://prepare-ml.example.com",
+        "http://prepare-ml.:8091",
+        "http://prepare-ml-x:8091",
+        "http://api:8000",  # 다른 compose 서비스
+        "http://metadata",  # 점 없는 이름이라고 다 허용하지 않음
+        "http://2130706433",
+        "http://169.254.169.254",
+        "http://prepare-ml@remote.example.com",
+        "http://user:pw@prepare-ml:8091",
+        "http://prepare-ml:8091?next=http://remote.example.com",
+        "http://remote.example.com#prepare-ml",
+        "ftp://prepare-ml:8091",
+        "prepare-ml:8091",
+        "",
+    ],
+)
+def test_rejected_endpoints(url):
+    assert valid_ml_endpoint(url) is False
+
+
+def test_compose_internal_predictor_is_actually_called():
+    """(서버판) 예측을 켜면 compose 안 주소로 요청이 나감 — 전에는 조용히 기존 계산으로 떨어짐"""
+    request = build()
+    seen = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(str(req.url))
+        return httpx.Response(200, json={"model": "c1_mae", "minutes": 71, "prediction_type": "point"})
+
+    cfg = {"enabled": True, "url": "http://prepare-ml:8091", "token": "secret"}
+    assert run_predict(request, cfg, handler) == {"model": "c1_mae", "minutes": 71}
+    assert seen == ["http://prepare-ml:8091/predict"]
 
 
 def test_the_request_goes_to_predict_with_the_key_header_and_a_json_body():
