@@ -8,6 +8,7 @@
 import asyncio
 import functools
 import json
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -814,9 +815,9 @@ async def test_이후_모두_고치기_뒤_회차를_지우고_roll이_다시_�
         "2026-10-29",
     ]
     assert next(x for x in lines(env.db, ids[1]) if x.startswith("DEPARTURE")) == "DEPARTURE 07:30 on"
-    # 뒤 날짜의 재시도 기록만 정리됨 (이 날짜 앞의 기록은 그대로) — service가 닿은 표는 roll_attempts · 참여 기록 확인뿐
+    # 뒤 날짜의 재시도 기록만 정리됨 (이 날짜 앞의 기록은 그대로) — service는 표를 직접 안 건드림 (정리도 DB 함수 안에서)
     assert [r["occurrence_on"] for r in env.db.rows("roll_attempts")] == ["2026-10-28"]
-    assert list(env.service_tables) == ["roll_attempts"]
+    assert list(env.service_tables) == []
 
     # roll이 새 기준(이 회차의 08:30)으로 다시 만듦
     kakao = fake_kakao(35)
@@ -1914,33 +1915,6 @@ async def test_9_38_만든_사람이_없는_공동_약속은_참여한_사람이
     )
 
 
-class _ZeroRowUpdates:
-    """약속 행 쓰기를 처음 ok번만 통과시키고 그 뒤로는 0행(RLS가 막거나 그사이 지워진 것처럼)으로 만드는 RLS 껍데기.
-    before_write(n) = n번째 약속 쓰기 바로 앞에 부름 (그사이 다른 사람이 고친 것을 흉내)"""
-
-    def __init__(self, db, ok: int = 99, before_write=None) -> None:
-        self.db, self.ok, self.before_write, self.n = db, ok, before_write, 0
-
-    def from_(self, table: str):
-        query = self.db.from_(table)
-        if table != "appointments":
-            return query
-        update = query.update
-
-        def counted(patch):
-            self.n += 1
-            if self.before_write:
-                self.before_write(self.n)
-            built = update(patch)
-            return built if self.n <= self.ok else built.in_("appointment_id", [])
-
-        query.update = counted
-        return query
-
-    def rpc(self, name, args=None):
-        return self.db.rpc(name, args)
-
-
 def _state_of(db: FakeDb) -> str:
     """참여 칸 · 알람의 비교용 모습 (다시 넣은 행은 칸 순서가 달라질 수 있어 칸을 골라 정렬)"""
     return json.dumps(
@@ -1963,98 +1937,81 @@ def _state_of(db: FakeDb) -> str:
     )
 
 
-@async_test
-async def test_619_약속_행_쓰기가_실패하면_아무_알람도_안_바뀜():
-    """권한 확인에서 막힘(알람 쓰기 전) · 확인은 통과했는데 실제 쓰기가 실패(쓴 알람을 되돌림) 둘 다, 알림도 없음. 막힘 없이 다시 보내면 끝남"""
-    for ok in (0, 1):
-        env, id_ = await group_case([A, B, "u-c"])
-        before = _state_of(env.db)
-        spy = push_spy()
-        ctx = ctx_for(env, B, kakao=fake_kakao().lookup, push=spy.push)
-        broken = replace(ctx, user_db=_ZeroRowUpdates(ctx.user_db, ok))
-        await expect_http(
-            lambda broken=broken, id_=id_: update_appointment(
-                broken, upd(id_, {"at": kst("2026-10-29T08:30")}, "this", True)
-            ),
-            "NOT_FOUND",
-        )
-        assert _state_of(env.db) == before, ok
-        assert len(spy.sent) == 0
-        a_before = times(env.db, id_, A)
-        done = await update_appointment(ctx, upd(id_, {"at": kst("2026-10-29T08:30")}, "this", True))
-        assert done["saved"]
-        assert times(env.db, id_, A) == [t - mins(30) for t in a_before]
+class _WrappedRpc:
+    """service 클라이언트의 DB 함수 호출을 가로챔 — before(args)는 부르기 직전에(그사이 바뀐 것 흉내), lost는 답을 잃은 모양(committed면 DB에는 반영)"""
 
-
-class _FailedFinalUpdate:
-    """둘째(마지막) 약속 쓰기가 오류로 돌아오는 RLS 껍데기. committed=True면 DB에는 반영되고 응답만 잃은 모양(제한 시간)"""
-
-    def __init__(self, db, *, committed: bool) -> None:
-        self.db, self.committed, self.n = db, committed, 0
+    def __init__(self, service, before=None, lost: str | None = None) -> None:
+        self.service, self.before, self.lost = service, before, lost
 
     def from_(self, table: str):
-        query = self.db.from_(table)
-        if table != "appointments":
-            return query
-        update = query.update
-
-        def counted(patch):
-            self.n += 1
-            built = update(patch)
-            return (
-                _Lost(built if self.committed else built.in_("appointment_id", [])) if self.n == 2 else built
-            )
-
-        query.update = counted
-        return query
+        return self.service.from_(table)
 
     def rpc(self, name, args=None):
-        return self.db.rpc(name, args)
+        outer = self
 
+        class _Call:
+            def __await__(self):
+                async def run():
+                    if name != "appointment_edit_apply":
+                        return await outer.service.rpc(name, args)
+                    if outer.before:
+                        outer.before(args)
+                    if outer.lost != "dropped":
+                        result = await outer.service.rpc(name, args)
+                    if outer.lost:
+                        return Result(error={"code": "", "message": "ReadTimeout"})
+                    return result
 
-class _Lost:
-    """만들던 쿼리를 끝까지 돌리되 결과는 시간 초과 오류"""
+                return run().__await__()
 
-    def __init__(self, query) -> None:
-        self.query = query
-
-    def __getattr__(self, name):
-        def call(*args, **kwargs):
-            self.query = getattr(self.query, name)(*args, **kwargs)
-            return self
-
-        return call
-
-    def __await__(self):
-        async def run():
-            await self.query
-            return Result(error={"code": "", "message": "ReadTimeout"})
-
-        return run().__await__()
+        return _Call()
 
 
 @async_test
-async def test_약속_행_쓰기의_응답만_잃으면_알람을_안_되돌리고_이어_감():
+async def test_619_약속_행_쓰기가_실패하면_아무_알람도_안_바뀜():
+    """#619 · 2-11: 약속 행 쓰기가 실패하면 아무 알람도 안 바뀌고 알림도 없음 — 같은 요청을 다시 보내면 정상으로 끝남"""
+    env, id_ = await group_case([A, B, "u-c"])
+    before = _state_of(env.db)
+    spy = push_spy()
+    ctx = ctx_for(env, B, kakao=fake_kakao().lookup, push=spy.push)
+    request = upd(id_, {"at": kst("2026-10-29T08:30")}, "this", True)
+    env.db.fail_on.append({"table": "appointments", "op": "update"})
+    await expect_http(lambda: update_appointment(ctx, request), "INTERNAL")
+    assert _state_of(env.db) == before
+    assert len(spy.sent) == 0
+    env.db.fail_on.clear()
+    a_before = times(env.db, id_, A)
+    assert (await update_appointment(ctx, request))["saved"]
+    assert times(env.db, id_, A) == [t - mins(30) for t in a_before]
+
+
+@async_test
+async def test_약속_쓰기의_응답만_잃으면_저장을_확인하고_이어_감():
+    """서버만의 처리: DB 함수의 답을 못 받아도 약속 행이 새 값이면 저장된 것 — 알람 꾸러미 · 알림까지 보냄"""
     env, id_ = await group_case([A, B])
     spy = push_spy()
     ctx = ctx_for(env, A, kakao=fake_kakao().lookup, push=spy.push)  # 알림 토큰은 B에게 있음
     a_before, b_before = times(env.db, id_, A), times(env.db, id_, B)
-    lost = replace(ctx, user_db=_FailedFinalUpdate(ctx.user_db, committed=True))
+    lost = replace(ctx, service=_WrappedRpc(ctx.service, lost="committed"))
     done = await update_appointment(lost, upd(id_, {"at": kst("2026-10-29T08:30")}, "this", True))
     assert done["saved"]
     assert hm(row(env.db, id_)["appointment_at"]) == "08:30"
     assert times(env.db, id_, A) == [t - mins(30) for t in a_before]
     assert times(env.db, id_, B) == [t - mins(30) for t in b_before]
+    assert sorted(p["alarmId"] for p in done["ring_packages"]) == sorted(alarm_ids(env.db, id_, A))
+    assert sorted(a["scheduled_at"] for a in done["alarms"]) == sorted(
+        a["scheduled_at"] for a in alarms_of(env.db, id_, A)
+    )
     assert len(spy.sent) == 1
 
 
 @async_test
-async def test_약속_행_쓰기가_오류이고_안_써졌으면_알람을_되돌림():
+async def test_약속_쓰기가_오류이고_안_써졌으면_그대로_실패():
     env, id_ = await group_case([A, B])
     spy = push_spy()
     ctx = ctx_for(env, B, kakao=fake_kakao().lookup, push=spy.push)
     before = _state_of(env.db)
-    broken = replace(ctx, user_db=_FailedFinalUpdate(ctx.user_db, committed=False))
+    broken = replace(ctx, service=_WrappedRpc(ctx.service, lost="dropped"))
     await expect_http(
         lambda: update_appointment(broken, upd(id_, {"at": kst("2026-10-29T08:30")}, "this", True)),
         "INTERNAL",
@@ -2066,21 +2023,41 @@ async def test_약속_행_쓰기가_오류이고_안_써졌으면_알람을_되�
 
 @async_test
 async def test_619_두_그룹원이_동시에_고치면_늦게_쓴_쪽은_conflict():
-    """먼저 고친 약속을 덮지 않고, 늦은 쪽이 쓴 알람은 되돌림"""
+    """먼저 고친 약속을 덮지 않고, 늦은 쪽은 아무것도 안 씀"""
     env, id_ = await group_case([A, B, "u-c"])
-    ctx = ctx_for(env, B, kakao=fake_kakao().lookup, push=push_spy().push)
+    spy = push_spy()
+    ctx = ctx_for(env, B, kakao=fake_kakao().lookup, push=spy.push)
 
-    def other_edit(n: int) -> None:
-        if n == 2:  # B가 확인한 뒤 · 쓰기 전에 A가 10:00으로 고침
-            row(env.db, id_)["appointment_at"] = iso("2026-10-29T10:00")
+    def other_edit(_args) -> None:  # B가 읽은 뒤 · 쓰기 전에 A가 10:00으로 고침
+        row(env.db, id_)["appointment_at"] = iso("2026-10-29T10:00")
 
-    racing = replace(ctx, user_db=_ZeroRowUpdates(ctx.user_db, before_write=other_edit))
+    racing = replace(ctx, service=_WrappedRpc(ctx.service, before=other_edit))
     before = _state_of(env.db)
     await expect_http(
         lambda: update_appointment(racing, upd(id_, {"at": kst("2026-10-29T08:30")}, "this", True)),
         "CONFLICT",
     )
     assert hm(row(env.db, id_)["appointment_at"]) == "10:00"
+    assert _state_of(env.db) == before
+    assert len(spy.sent) == 0
+
+
+@async_test
+async def test_619_참여자_여럿을_쓰다가_마지막_사람에서_실패하면_모두_그대로():
+    env, id_ = await group_case([A, B, "u-c"])
+    before = _state_of(env.db)
+    ctx = ctx_for(env, B, kakao=fake_kakao().lookup, push=push_spy().push)
+
+    def break_last(args) -> None:  # 앞 두 사람을 쓴 뒤에 실패
+        entries = args["p_participants"]
+        assert sorted(e["user_id"] for e in entries) == sorted([A, B, "u-c"])
+        entries[-1]["alarm_updates"][0]["alarm_id"] = "al-없음"
+
+    broken = replace(ctx, service=_WrappedRpc(ctx.service, before=break_last))
+    await expect_http(
+        lambda: update_appointment(broken, upd(id_, {"at": kst("2026-10-29T08:30")}, "this", True)),
+        "NOT_FOUND",
+    )
     assert _state_of(env.db) == before
 
 
@@ -2410,54 +2387,53 @@ async def test_공동_약속에서_나만_빠지기():
     )
 
 
+class _ReadOnly:
+    """읽기만 되는 부른 사람 클라이언트 — 직접 쓰면 시험이 깨짐"""
+
+    def __init__(self, db) -> None:
+        self.db = db
+
+    def from_(self, table: str):
+        query = self.db.from_(table)
+        for op in ("insert", "update", "delete", "upsert"):
+
+            def refuse(*_a, _op=op, **_k):
+                raise AssertionError(f"부른 사람 클라이언트로 {table}에 {_op}")
+
+            setattr(query, op, refuse)
+        return query
+
+    def rpc(self, name, args=None):
+        raise AssertionError("부른 사람 클라이언트로 DB 함수를 부름")
+
+
 @async_test
-async def test_service_클라이언트는_필요한_곳에만_닿음():
-    """service 클라이언트는 필요한 곳(재시도 기록 정리 · 공동 약속 기록 확인)에만 닿음 — 나머지 읽기 · 쓰기는 모두 부른 사람의 RLS 클라이언트"""
+async def test_쓰기는_db_함수_appointment_edit_apply뿐():
+    """부른 사람의 RLS 클라이언트는 읽기만, service는 표를 직접 안 건드림 — 쓰는 요청마다 함수 한 번"""
     env = setup()
     s = await seeded_series(env)
     ids = raw_series(env.db, A, ats=["2026-10-29T15:00", "2026-11-03T15:00"], rule="FREQ=WEEKLY;BYDAY=TU,TH")
     single1 = await single(env, A, "2026-10-30T09:00")
-    ctx = ctx_for(env, A, kakao=fake_kakao().lookup)
+    base = ctx_for(env, A, kakao=fake_kakao().lookup)
+    ctx = replace(base, user_db=_ReadOnly(base.user_db))
+    env.db.rpc_calls.clear()
     await update_appointment(ctx, upd(s["thu"]["appointment_id"], {"title": "x"}, "this", True))
     await update_appointment(ctx, upd(ids[0], {"at": kst("2026-10-29T16:00")}, "following", True))
     await delete_appointment(ctx, del_(ids[0], "following"))
     await delete_appointment(ctx, del_(single1))
+    await delete_appointment(ctx, del_(s["thu"]["appointment_id"]))
     await restore_appointment(ctx, restore(s["thu"]["appointment_id"]))
-    assert sorted(env.service_tables) == ["roll_attempts"]
+    assert list(env.service_tables) == []
+    assert [c["name"] for c in env.db.rpc_calls] == ["appointment_edit_apply"] * 6
 
 
 # ===========================================================================
-# 중간에 실패해도 다시 보내면 이어서 끝남
+# 2-11: 어느 쓰기에서 실패해도 아무것도 안 바뀜
 # ===========================================================================
 
 
-@async_test
-async def test_알람을_쓰다_실패하면_다시_보내면_그대로_끝남():
-    """알람을 쓰다 실패하면 약속 행은 안 바뀐 채라 같은 요청을 다시 보내면 그대로 끝남"""
-    env = setup()
-    s = await seeded_series(env)
-    thu = s["thu"]
-    request = upd(thu["appointment_id"], {"at": kst("2026-10-29T10:00")}, "this", True)
-    env.db.fail_on.append({"table": "alarms", "op": "update"})
-    await expect_http(lambda: update_appointment(ctx_for(env, A), request), "INTERNAL")
-    saved_row = row(env.db, thu["appointment_id"])
-    assert [hm(saved_row["appointment_at"]), saved_row["exception_kind"]] == ["09:00", None]
-
-    env.db.fail_on.clear()
-    res = await update_appointment(ctx_for(env, A), request)
-    assert res["saved"]
-    assert lines(env.db, thu["appointment_id"]) == [
-        "WAKE 08:25 on",
-        "PREPARE 08:55 on",
-        "DEPARTURE 09:15 on",
-        "ARRIVE 09:50 on",
-    ]
-    assert row(env.db, thu["appointment_id"])["exception_kind"] == "EDITED"
-
-
-@async_test
-async def test_이후_모두_고치기_중간에_실패해도_다시_보내면_끝남():
-    """이후 모두 고치기 중간에 실패해도(뒤 회차는 이미 지움) 다시 보내면 이 회차가 고쳐지고 끝남"""
+async def day_with_series():
+    """같은 날(10/29) 09:00 반복 회차 + 11:00 약속 — 앞 일정이 바뀌면 11:00 약속의 기상까지 다시 써서 쓰기 종류가 많아짐"""
     env = setup()
     ids = raw_series(
         env.db,
@@ -2465,35 +2441,152 @@ async def test_이후_모두_고치기_중간에_실패해도_다시_보내면_�
         ats=["2026-10-29T09:00", "2026-11-03T09:00", "2026-11-05T09:00"],
         rule="FREQ=WEEKLY;BYDAY=TU,TH",
     )
-    request = upd(ids[0], {"at": kst("2026-10-29T08:30")}, "following", True)
-    env.db.fail_on.append({"table": "appointments", "op": "update"})
-    await expect_http(lambda: update_appointment(ctx_for(env, A), request), "INTERNAL")
-    assert hm(row(env.db, ids[0])["appointment_at"]) == "09:00"  # 이 회차는 그대로
-    assert [a["appointment_id"] for a in env.db.rows("appointments")] == [ids[0]]  # 뒤 회차는 이미 지움
+    await single(env, A, "2026-10-29T11:00")
+    series = row(env.db, ids[0])["series_id"]
+    env.db.rows("roll_attempts").append(
+        {
+            "user_id": A,
+            "series_id": series,
+            "occurrence_on": "2026-11-10",
+            "tries": 1,
+            "next_try_at": iso("2026-10-26T11:00"),
+            "skipped": True,
+            "last_error": "X",
+        }
+    )
+    return env, ids, ctx_for(env, A, kakao=fake_kakao().lookup)
 
-    env.db.fail_on.clear()
-    res = await update_appointment(ctx_for(env, A), request)
-    assert res["saved"]
-    assert hm(row(env.db, ids[0])["appointment_at"]) == "08:30"
-    assert next(x for x in lines(env.db, ids[0]) if x.startswith("DEPARTURE")) == "DEPARTURE 07:30 on"
+
+def _on_series(run, before=None):
+    async def make():
+        env, ids, ctx = await day_with_series()
+        if before:
+            await before(ctx, ids)
+        return env, lambda: run(ctx, ids)
+
+    return make
+
+
+async def _group_edit():
+    env, id_ = await group_case([A, B, "u-c"])
+    ctx = ctx_for(env, A, kakao=fake_kakao().lookup, push=push_spy().push)
+    return env, lambda: update_appointment(ctx, upd(id_, {"at": kst("2026-10-29T08:30")}, "this", True))
+
+
+async def _group_leave():
+    env, id_ = await group_case([A, B])
+    await single(env, A, "2026-10-29T11:00")
+    return env, lambda: leave_shared_appointment(ctx_for(env, A), leave(id_))
+
+
+ATOMIC_SCENARIOS = {
+    "이번만 고치기": _on_series(
+        lambda c, ids: update_appointment(c, upd(ids[0], {"at": kst("2026-10-29T14:00")}, "this", True))
+    ),
+    "이후 모두 고치기": _on_series(
+        lambda c, ids: update_appointment(c, upd(ids[0], {"at": kst("2026-10-29T14:00")}, "following", True))
+    ),
+    "반복 끄기": _on_series(
+        lambda c, ids: update_appointment(c, upd(ids[0], {"recurrence_rule": None}, "following", True))
+    ),
+    "이번만 지우기": _on_series(lambda c, ids: delete_appointment(c, del_(ids[0], "this"))),
+    "이후 모두 지우기": _on_series(lambda c, ids: delete_appointment(c, del_(ids[0], "following"))),
+    "되돌리기": _on_series(
+        lambda c, ids: restore_appointment(c, restore(ids[0])),
+        before=lambda c, ids: delete_appointment(c, del_(ids[0], "this")),
+    ),
+    "공동 약속 고치기": _group_edit,
+    "공동 약속에서 빠지기": _group_leave,
+}
+
+
+@pytest.mark.parametrize("name", list(ATOMIC_SCENARIOS))
+def test_2_11_쓰기_중_어느_단계에서_실패해도_아무것도_안_바뀜(name: str):
+    make = ATOMIC_SCENARIOS[name]
+
+    async def run_all() -> None:
+        # 먼저 성공하는 실행에서 이 동작이 하는 쓰기 종류를 모음
+        env, run = await make()
+        env.db.calls.clear()
+        await run()
+        # 약속 쪽 표만 — 푸시 기록 같은 쓰기는 저장이 끝난 뒤의 일이라 실패해도 고친 것은 남음
+        writes = list(
+            dict.fromkeys(
+                c
+                for c in env.db.calls
+                if re.match(
+                    r"^(insert|update|delete) (appointments|appointment_participants|alarms|roll_attempts)$",
+                    c,
+                )
+            )
+        )
+        assert len(writes) >= 2, writes
+        for write in writes:
+            op, table = write.split(" ")
+            env, run = await make()
+            before = snap(env.db)
+            env.db.fail_on.append({"table": table, "op": op})
+            await expect_http(run, "INTERNAL")
+            assert snap(env.db) == before, write
+            env.db.fail_on.clear()
+            await run()
+            assert snap(env.db) != before, write
+
+    asyncio.run(run_all())
 
 
 @async_test
-async def test_되돌리기_중간에_실패해도_다시_보내면_이어서_끝남():
-    """되돌리기 중간에 실패해도(알람은 만들었는데 표시 쓰기 실패) 다시 보내면 이어서 끝남 — 같은 알람을 또 넣다 CONFLICT가 나지 않음 (로컬 리뷰 반영)"""
+async def test_2_11_지우기_빠지기에서_쓰는_순간_약속이_없으면_지운_것과_같은_답():
+    def gone_before_write(env, ctx, id_):
+        def drop(_args) -> None:
+            env.db.tables["appointments"] = [
+                a for a in env.db.rows("appointments") if a["appointment_id"] != id_
+            ]
+
+        return replace(ctx, service=_WrappedRpc(ctx.service, before=drop))
+
+    env, id_ = await group_case([A, B])
+    spy = push_spy()
+    res = await delete_appointment(gone_before_write(env, ctx_for(env, A, push=spy.push), id_), del_(id_))
+    assert [
+        res["deleted"],
+        res["mode"],
+        res["deleted_appointment_ids"],
+        res["ring_packages"],
+        res["canceled_alarm_ids"],
+    ] == [
+        False,
+        "NONE",
+        [],
+        [],
+        [],
+    ]
+    assert spy.sent == []
+
+    env, id_ = await group_case([A, B])
+    mine = alarm_ids(env.db, id_, A)
+    left = await leave_shared_appointment(gone_before_write(env, ctx_for(env, A), id_), leave(id_))
+    assert left["left"] and sorted(left["canceled_alarm_ids"]) == sorted(mine)
+
+    env, id_ = await group_case([A, B])
+    ctx = gone_before_write(env, ctx_for(env, A, kakao=fake_kakao().lookup), id_)
+    await expect_http(
+        lambda: update_appointment(ctx, upd(id_, {"title": "없어진 약속"}, "this", True)), "NOT_FOUND"
+    )
+
+
+@async_test
+async def test_되돌리기_지운_회차에_알람이_남아_있어도_이어서_끝남():
+    """2-11 전에 반쯤 실패한 흔적 — 같은 알람을 또 넣지 않음"""
     env = setup()
     ids = raw_series(env.db, A, ats=["2026-10-29T09:00", "2026-11-03T09:00"], rule="FREQ=WEEKLY;BYDAY=TU,TH")
-    await delete_appointment(ctx_for(env, A), del_(ids[1], "this"))
-    env.db.fail_on.append({"table": "appointments", "op": "update"})
-    await expect_http(lambda: restore_appointment(ctx_for(env, A), restore(ids[1])), "INTERNAL")
-    assert row(env.db, ids[1])["exception_kind"] == "CANCELED"  # 표시는 그대로, 알람은 이미 만들어 둔 상태
-    assert kinds(env.db, ids[1]) == "ARRIVE,DEPARTURE,PREPARE,WAKE"
-
-    env.db.fail_on.clear()
+    row(env.db, ids[1])["exception_kind"] = "CANCELED"  # 알람 4개는 있는데 표시는 지운 회차
+    before = alarm_ids(env.db, ids[1])
     res = await restore_appointment(ctx_for(env, A), restore(ids[1]))
     assert [res["restored"], res.get("reason")] == [True, None]
     assert row(env.db, ids[1])["exception_kind"] == "EDITED"
     assert kinds(env.db, ids[1]) == "ARRIVE,DEPARTURE,PREPARE,WAKE"  # 알람이 두 벌이 되지 않음
+    assert sorted(alarm_ids(env.db, ids[1])) == sorted(before)
 
 
 @async_test
@@ -2617,11 +2710,11 @@ async def test_9_18_서버_그룹을_나간_만든_사람은_고치기_지우기
     assert spy.sent == []
 
 
-class _FailedUpdate:
-    """update(...).eq(...).eq(...) 를 await하면 DB 오류 결과"""
+class _FailedQuery:
+    """어떤 체인을 이어도 await하면 DB 오류 결과"""
 
-    def eq(self, *args: Any, **kwargs: Any) -> "_FailedUpdate":
-        return self
+    def __getattr__(self, name: str) -> Any:
+        return lambda *args, **kwargs: self
 
     def __await__(self):
         async def result() -> Result:
@@ -2630,23 +2723,17 @@ class _FailedUpdate:
         return result().__await__()
 
 
-class _FailingParticipantQuery:
-    def __init__(self, q: Any) -> None:
-        self._q = q
+class _FailingServiceRead:
+    """service 클라이언트의 한 표 읽기만 DB 오류"""
 
-    def update(self, *args: Any, **kwargs: Any) -> _FailedUpdate:
-        return _FailedUpdate()
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._q, name)
-
-
-class _FailingParticipantUpdate(ServiceDb):
-    """서비스 클라이언트의 참여 조건 update만 DB 오류로 만든 껍데기 (읽기는 그대로)"""
+    def __init__(self, env: Env, broken: str) -> None:
+        self.env, self.broken = env, broken
 
     def from_(self, table: str):
-        q = self.env.db.from_(table)
-        return _FailingParticipantQuery(q) if table == "appointment_participants" else q
+        return _FailedQuery() if table == self.broken else self.env.db.from_(table)
+
+    def rpc(self, name: str, args: dict | None = None):
+        return self.env.db.rpc(name, args)
 
 
 @async_test
@@ -2656,7 +2743,7 @@ async def test_9_14_오류_참여자를_맞추다_db_오류가_나면_요청이_
     b_before = times(env.db, id_, B)
     spy = push_spy()
     ctx = ctx_for(env, A, kakao=fake_kakao().lookup, push=spy.push)
-    ctx.service = _FailingParticipantUpdate(env)
+    ctx.service = _FailingServiceRead(env, "alarms")
     with pytest.raises(AppError) as info:
         await update_appointment(ctx, upd(id_, {"at": kst("2026-10-29T08:50")}, "this", True))
     assert info.value.status == 500

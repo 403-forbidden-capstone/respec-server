@@ -213,6 +213,21 @@ def single(user: str = A, when: str | None = None, appt: int = 1, **kw: object) 
     )  # type: ignore[arg-type]
 
 
+# 2-11 원자성: DB에 임시 트리거를 걸어 appointment_edit_apply의 뒤쪽 쓰기를 실패시킴 (제목 '실패 주입'인 약속 행 쓰기 · 재시도 기록 지우기).
+#   .format()을 거치므로 SQL에 중괄호를 쓰지 않음. 다음 경우에 남지 않게 DROP_FAIL로 지움
+FAIL_ROW_WRITE = """
+create or replace function public.contract_fail() returns trigger language plpgsql as 'begin raise exception ''contract fail''; end';
+drop trigger if exists contract_fail on public.appointments;
+create trigger contract_fail before update on public.appointments for each row when (new.title = '실패 주입') execute function public.contract_fail();
+"""
+FAIL_ATTEMPTS_DELETE = """
+create or replace function public.contract_fail() returns trigger language plpgsql as 'begin raise exception ''contract fail''; end';
+drop trigger if exists contract_fail on public.roll_attempts;
+create trigger contract_fail before delete on public.roll_attempts for each row execute function public.contract_fail();
+"""
+DROP_FAIL = "drop trigger if exists contract_fail on public.appointments; drop trigger if exists contract_fail on public.roll_attempts; drop function if exists public.contract_fail();"
+
+
 def edit_cases() -> list[Case]:
     t3 = at(3, 10)
     sid = fx.uid(1)
@@ -541,4 +556,47 @@ def edit_cases() -> list[Case]:
             {"action": "DELETE", "appointment_id": "abc"},
         ),
         Case("edit/인증 · 토큰 없음(401)", "appointment-edit", None, dele(), setup=single()),
+        Case(
+            "edit/원자성 · 이후 모두 고치기의 마지막 약속 행 쓰기 실패(500, 뒤 회차 · 알람 그대로)",
+            "appointment-edit",
+            "A",
+            upd({"title": "실패 주입", "appointment_at": at(2, 8)}, scope="following", confirmed=True),
+            setup=series + FAIL_ROW_WRITE,
+            then=[("$sql", None, DROP_FAIL)],
+        ),
+        Case(
+            "edit/원자성 · 실패한 뒤 같은 요청을 다시 보내면 끝남",
+            "appointment-edit",
+            "A",
+            upd({"title": "실패 주입", "appointment_at": at(2, 8)}, scope="following", confirmed=True),
+            setup=series + FAIL_ROW_WRITE,
+            then=[
+                ("$sql", None, DROP_FAIL),
+                (
+                    "appointment-edit",
+                    "A",
+                    upd({"title": "실패 주입", "appointment_at": at(2, 8)}, scope="following", confirmed=True),
+                ),
+            ],
+        ),
+        Case(
+            "edit/원자성 · 공동 약속 고치기의 약속 행 쓰기 실패(500, 두 사람 알람 그대로 · 알림 없음)",
+            "appointment-edit",
+            "A",
+            upd({"title": "실패 주입", "appointment_at": at(3, 9)}, appt=3, confirmed=True),
+            setup=group_setup + FAIL_ROW_WRITE,
+            then=[("$sql", None, DROP_FAIL)],
+        ),
+        Case(
+            "edit/원자성 · 이후 모두 지우기의 재시도 기록 지우기 실패(500, 회차 · 규칙 그대로)",
+            "appointment-edit",
+            "A",
+            dele(2, "following"),
+            setup=series
+            + "insert into public.roll_attempts (user_id, series_id, occurrence_on, next_try_at) values ('{A}', '"
+            + sid
+            + "', current_date + 20, date_trunc('day', now()));"
+            + FAIL_ATTEMPTS_DELETE,
+            then=[("$sql", None, DROP_FAIL)],
+        ),
     ]
