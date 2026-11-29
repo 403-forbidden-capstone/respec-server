@@ -12,7 +12,7 @@ updates:
       timezone: "Asia/Seoul"
     open-pull-requests-limit: 2
     commit-message:
-      prefix: "[BE] [CHORE]"
+      prefix: "[BE] [CHORE] " # 끝의 빈칸이 있어야 Dependabot이 "]" 뒤에 콜론을 안 붙임
     groups:
       python-minor-patch: # 작은 올림은 PR 하나로 묶음. 큰 번호 올림은 따로
         patterns: ["*"]
@@ -27,7 +27,7 @@ updates:
       timezone: "Asia/Seoul"
     open-pull-requests-limit: 1
     commit-message:
-      prefix: "[BE] [CHORE]"
+      prefix: "[BE] [CHORE] " # 끝의 빈칸이 있어야 Dependabot이 "]" 뒤에 콜론을 안 붙임
     groups:
       actions:
         patterns: ["*"]

@@ -5,7 +5,7 @@
 - 판단하는 사람: 지형님. 부재 때를 위해 Supabase 대시보드에 들어갈 수 있는 팀원 전원이 이 문서를 열 수 있어야 함(7절 점검표에 포함).
 - SQL 실행 위치: [Supabase SQL 편집기](https://supabase.com/dashboard/project/gomrhctwjvttoqifxktt/sql/new). 여러 문장을 한 번에 실행하면 마지막 문장의 결과만 보임 — 결과를 문장마다 보려면 하나씩 실행.
 - 서버 명령 위치: PC 터미널(Git Bash)에서 `ssh -i ~/.ssh/respec-deploy-key deploy@3.38.123.6 <명령>`. 이 계정은 `deploy sha-…` · `rollback` · `status` 세 명령만 받음. 서버 안을 보는 명령(`docker ps` 등)은 관리 계정 `ubuntu`로(`ssh -i ~/.ssh/respec-server-key.pem ubuntu@3.38.123.6`). `3.38.123.6`은 서버의 탄력적 IP(DNS `api.respecalarm.com`이 가리키는 주소) — 서버를 새로 세우면 바뀌므로 그때 이 문서의 주소도 바꿈. 도메인으로도 접속되지만 처음 접속할 때 호스트 지문 확인 질문이 나오고, 지형님 PC에는 IP로 등록돼 있음.
-- SQL 원본: 본 레포 `supabase/ops/server-switch-rollback.sql` · `server-switch-reapply.sql`(2절), 표 정의는 마이그레이션 `20261114100000_server_switch.sql`(1절). 기준 커밋 `b140f701`. 원본이 바뀌면 이 문서도 같이 바꿈.
+- SQL 원본: 본 레포 `supabase/ops/server-switch-rollback.sql` · `server-switch-reapply.sql`(2절), 표 정의는 마이그레이션 `20261114100000_server_switch.sql`(1절), 자동 넘김은 `20261129120000_server_auto_failover.sql`(0-1절). 기준 커밋 `1e6e879f`. 원본이 바뀌면 이 문서도 같이 바꿈.
 - 용어: **함수 줄** = 앱이 부르는 Edge 함수의 담당(`edge` · `canary` · `server`), **작업 줄** = pg_cron이 부르는 예약 작업의 담당(`edge` · `shadow` · `server`). `edge`로 되돌리는 것이 언제나 안전한 쪽.
 
 ## 0. 신호별로 갈 곳
@@ -30,30 +30,36 @@
 
 **서버에는 닿는데 오류 · 느림 · 틀린 값이면 자동으로 안 넘어감**(`/health`만 봄) → [SQL 편집기](https://supabase.com/dashboard/project/gomrhctwjvttoqifxktt/sql/new)에서 아래. 기다리기 싫을 때도 같음.
 
-① 전부 `edge`로 — 결과의 "바꾸기 전" 값을 캡처해 둠 (결과가 0줄이면 이미 전부 `edge`)
+① 전부 `edge`로 — 결과 한 칸(**되돌리기 SQL**)을 **복사해 메모장에 붙여 둠**. ②에서 씀
 
 ```sql
-update public.server_routes r set mode = 'edge' from public.server_routes b
-where b.kind = r.kind and b.name = r.name and r.mode <> 'edge' and r.edge_fallback
-returning r.kind, r.name, b.mode as "바꾸기 전";
+with changed as (
+  update public.server_routes r set mode = 'edge' from public.server_routes b
+  where b.kind = r.kind and b.name = r.name and r.mode <> 'edge' and r.edge_fallback
+  returning r.kind, r.name, b.mode
+)
+select string_agg(format('update public.server_routes set mode = %L where kind = %L and name = %L;', mode, kind, name), E'\n' order by kind, name) as "되돌리기 SQL"
+from changed;
 ```
 
-② 되돌리기 — ①을 썼으면 끝난 뒤 **꼭** 실행(자동으로 안 돌아옴). `edge`인 줄을 전부 11/29 21:01 상태(함수 줄 전부 · `alarm-roll` · `suggestion-generate` = `server`, `wake-check` = `shadow`)로 만듦. 결과를 ①의 "바꾸기 전"과 맞대 보고 다른 줄(원래 `edge`였거나 `canary`였던 줄)은 1-2 · 1-4로 다시 맞춤
+② 되돌리기 — ①을 썼으면 끝난 뒤 **꼭** 실행(자동으로 안 돌아옴). **①에서 복사한 SQL을 그대로 붙여 실행** → ①이 바꾼 줄만 원래 값(`server` · `shadow` · `canary`)으로 돌아감
+
+- ①의 칸이 비어 있으면(`NULL`) 이번에 바꾼 줄이 없는 것(이미 전부 `edge`) — ②를 하지 말고 누가 먼저 바꿨는지 확인
+- 복사해 둔 것이 없으면: 7절 1번의 데모 전날 캡처를 보고 줄마다 아래 모양으로 되돌림
 
 ```sql
-update public.server_routes set mode = case when kind = 'job' and name = 'wake-check' then 'shadow' else 'server' end
-where mode = 'edge' and edge_fallback
-returning kind, name, mode;
+update public.server_routes set mode = '<캡처의 값>' where kind = '<kind>' and name = '<name>' returning kind, name, mode;
 ```
 
-③ 확인 — 앱이 받는 길. ① 뒤에는 `edge`, ② 뒤에는 `server`(서버가 `down`으로 판정된 동안은 ② 뒤에도 `edge`). 앱에 닿기까지 최대 1분
+③ 확인 — 앱이 받는 길. ① 뒤에는 `edge`, ② 뒤에는 원래 값(서버가 `down`으로 판정된 동안은 ② 뒤에도 `edge`). 앱에 닿기까지 최대 1분
 
 ```sql
 select * from public.get_server_routes();
 ```
 
-- SQL 편집기에는 로그인한 사용자가 없어서 `canary` 함수는 `edge`로 보임. 시연 계정 demo-me는 `alarm-suggest` · `alarm-commit` · `appointment-edit` · `alarm-roll`이 표와 상관없이 늘 Edge(마이그레이션 `20261123040000`).
+- SQL 편집기에는 로그인한 사용자가 없어서 `canary` 함수는 `edge`로 보임. 시연 계정 demo-me는 `alarm-suggest` · `alarm-commit` · `appointment-edit` · `alarm-roll`이 표와 상관없이 늘 Edge(마이그레이션 `20261123040000`). 앱이 부르는 길만이고, 예약 작업 `alarm-roll`은 작업 줄을 따름.
 - `edge_fallback = false`인 줄(서버에만 있는 함수)은 Edge에 같은 것이 없어 ① ②가 안 건드림.
+- 18:00 ~ 18:15 KST에 ①을 하면, 서버가 18:00 제안(`suggestion-generate`)을 못 만든 날은 18:15 안전망도 안 돌아 그날 제안이 빠짐(작업 줄이 `edge`면 안전망은 아무것도 안 함).
 
 ## 1. 표 값 되돌리기 (`server_routes`)
 
