@@ -17,6 +17,7 @@ from typing import Any
 
 import httpx
 
+from ..core import safety
 from ..core.config import Settings
 from ..core.supabase import rest_headers, rest_url
 from . import capacity, instrument
@@ -152,6 +153,7 @@ class OpsAgent:
             "llm": self._llm.summary(now),
             "capacity": capacity.snapshot(),
             "metrics": self._registry.export(),
+            "safety": safety.registry().snapshot(),
         }
 
     def push(self, report: dict[str, Any]) -> bool:

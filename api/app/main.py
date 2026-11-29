@@ -13,10 +13,12 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from .core import safety
 from .core.config import Settings
 from .core.errors import AppError, code_for_status, error_body
 from .core.http import EdgeCompatMiddleware, EdgeJSONResponse, error_response
 from .core.jwks import JwksCache
+from .core.safety.middleware import BudgetMiddleware
 from .ops import web as ops_web
 from .routers import alarm_commit, alarm_roll, alarm_suggest, appointment_edit, health, me, places
 from .shared import supabase as shared_supabase
@@ -33,7 +35,9 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        client = httpx.AsyncClient(timeout=settings.http_timeout_seconds, transport=transport)
+        client = httpx.AsyncClient(
+            timeout=safety.http_timeout(settings.http_timeout_seconds), transport=transport
+        )
         app.state.http = client
         shared_supabase.configure(
             settings, client
@@ -95,6 +99,7 @@ def create_app(
     app.include_router(alarm_commit.router)
     app.include_router(alarm_roll.router)
     app.include_router(appointment_edit.router)
+    app.add_middleware(BudgetMiddleware)  # 요청마다 전체 마감 (core/safety)
     ops_web.setup(app, settings)  # /ops/summary · /ops/ingest · 주소별 응답 시간 · 바깥 호출 재기 (app/ops)
     app.add_middleware(EdgeCompatMiddleware)  # 맨 바깥 (마지막에 더한 것이 가장 바깥)
     return app

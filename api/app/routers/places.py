@@ -35,6 +35,8 @@ def _translate(error: KakaoError, *, auth: str, rate_limited: str, unavailable: 
         return AppError("NOT_CONFIGURED", auth)
     if error.kind == "RATE_LIMIT":
         return AppError("RATE_LIMITED", rate_limited)
+    if error.kind == "OVERLOADED":  # 몰림 — 바로 잘라냄 (앱의 읽기 함수는 503이면 Edge로 한 번 더)
+        return AppError("OVERLOADED", "요청이 몰려 있어요. 잠시 후 다시 시도해 주세요")
     return AppError("PLACE_UNAVAILABLE", unavailable)
 
 

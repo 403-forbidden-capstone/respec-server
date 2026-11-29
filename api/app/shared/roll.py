@@ -28,7 +28,7 @@ from typing import Any, Literal, TypedDict
 
 from ..core.errors import AppError
 from ..core.read import Reader
-from ..kakao import KakaoError
+from ..kakao import NOT_SENT_KINDS, KakaoError
 from .calc import (
     RING_KINDS,
     Occurrence,
@@ -648,6 +648,10 @@ class UserState:
         if self._lookups_today is not None:
             self._lookups_today += 1
 
+    def undo_lookup(self) -> None:
+        if self._lookups_today is not None:
+            self._lookups_today -= 1
+
 
 # ---------------------------------------------------------------------------
 # 실행
@@ -668,11 +672,12 @@ class Item:
 
 
 # 길찾기 값을 못 정했을 때 — 다음에 어떻게 할지
-#   RETRY 재시도 기록을 올려 1 · 3 · 6시간 뒤, NEXT_DAY 내 시간대 다음 날 0시 뒤, NONE 기록 없이 다음 실행에서
+#   RETRY 재시도 기록을 올려 1 · 3 · 6시간 뒤, NEXT_DAY 내 시간대 다음 날 0시 뒤, NONE 기록 없이 다음 실행에서,
+#   LATER 안전장치(차단기 · 몰림)가 막아 못 보냄 — 한도 · 기록 없이 다음 실행에서, 첫 알람이 가까우면 대체 값(RETRY처럼)
 @dataclass
 class Failure:
     name: str
-    mode: Literal["RETRY", "NEXT_DAY", "NONE"]
+    mode: Literal["RETRY", "NEXT_DAY", "NONE", "LATER"]
     reason: str
     spent: bool
 
@@ -1289,7 +1294,12 @@ class RollRun:
                         )
                 except Exception as e:
                     kind = e.kind if isinstance(e, KakaoError) else "HTTP"
-                    if kind in ("RATE_LIMIT", "AUTH"):
+                    if kind in NOT_SENT_KINDS:
+                        looked_up = item.looked_up = False
+                        self.result["kakao_calls"] -= 1
+                        user.undo_lookup()
+                        failure = Failure(kind, "LATER", "ROUTE_RETRY", False)
+                    elif kind in ("RATE_LIMIT", "AUTH"):
                         self._stopped_by = kind  # 이번 실행의 길찾기를 멈춤 — 다음 날 0시 뒤 다시
                         failure = Failure(kind, "NEXT_DAY", "ROUTE_RETRY", True)
                     else:
@@ -1318,7 +1328,7 @@ class RollRun:
         if travel is None:
             why = failure
             assert why is not None
-            if why.mode != "NONE":
+            if why.mode not in ("NONE", "LATER"):
                 await self._record(task.user_id, task.series_id, occ["date"], failure=why, spent=why.spent)
             item.settled = True
             return self._pend(task.series_id, occ["date"], why.reason)

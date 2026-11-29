@@ -6,6 +6,8 @@ env 이름 목록은 PR 설명에 있음 (`.env.example`은 AWS 세션이 이 �
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from .safety.config import DB_READ
+
 
 class Settings(BaseSettings):
     # hide_input_in_errors: 설정이 틀려 기동이 실패해도 오류 글에 입력값(키 일부 등)이 안 찍히게
@@ -51,7 +53,8 @@ class Settings(BaseSettings):
     # 모르는 kid가 와도 이 간격 안에서는 다시 안 받음 (아무 kid나 보내 JWKS를 두드리는 것 방지).
     # 키 교체 직후 새 kid 사용자가 최대 이 시간 401이 될 수 있으나, Supabase는 새 키를 서명에 쓰기 전에 JWKS에 먼저 올림
     jwks_min_refetch_seconds: int = 10
-    http_timeout_seconds: float = 3.0
+    # httpx 기본 시간 제한(JWKS · 상태 확인 · DB 쓰기). DB 읽기의 전체 시간 제한은 core/safety/config.py DB_READ
+    http_timeout_seconds: float = DB_READ.timeout
 
     # 스케줄러(S3)가 배포돼 alive_at이 올라오는 것을 확인한 뒤에 켬 — 켜면 /health/deep이 server_heartbeat.alive_at 정체(기본 15분)를 실패로 봄
     health_require_scheduler: bool = False

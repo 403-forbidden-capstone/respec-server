@@ -428,6 +428,23 @@ async def test_batch_path_creates_same_without_packages():
     assert A not in env.logs[0]  # 로그에 사용자 id 없음
 
 
+@pytest.mark.parametrize("kind", ["CIRCUIT_OPEN", "OVERLOADED"])
+def test_안전장치가_막아_못_보낸_길찾기는_한도도_재시도_기록도_안_남기고_다음_실행에서(kind):
+    async def go():
+        env = setup(MON_10)
+        await seed(env, A, slot(), MON_10)
+        kakao = fake_kakao()
+        kakao.state.fail = kind
+        first = await roll(env, "batch", MON_10, lookup=kakao.lookup)
+        assert first["kakao_calls"] == 0 and env.db.rows("roll_attempts") == []
+        assert {p["reason"] for p in first["pending"]} == {"ROUTE_RETRY"}
+        kakao.state.fail = None
+        second = await roll(env, "batch", MON_10 + timedelta(minutes=5), lookup=kakao.lookup)
+        assert len(second["created"]) == len(first["pending"]) and second["kakao_calls"] > 0
+
+    asyncio.run(go())
+
+
 @async_test
 async def test_same_request_twice_is_idempotent():
     """같은 요청을 두 번 보내면 같은 결과: 두 번째는 만들 것도 길찾기도 없음 (본인 · 배치 섞어서)"""

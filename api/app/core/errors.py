@@ -24,9 +24,12 @@ ERROR_STATUS: dict[str, int] = {
     "NOT_CONFIGURED": 503,
 }
 
-# 서버에만 있는 코드 (Edge에는 없음) — 공개 키(JWKS)를 못 받고 캐시도 없어 토큰을 검사할 수 없을 때. 401이면 앱이 로그아웃시키므로 503
+# 서버에만 있는 코드 (Edge에는 없음)
+#   AUTH_UNAVAILABLE: 공개 키(JWKS)를 못 받고 캐시도 없어 토큰을 검사할 수 없을 때. 401이면 앱이 로그아웃시키므로 503
+#   OVERLOADED: 동시 수 · 줄 길이 상한을 넘어 바로 잘라냄 (core/safety). 앱은 모르는 코드라 503으로 판단 — 읽기 함수는 Edge로
 SERVER_ONLY_ERROR_STATUS: dict[str, int] = {
     "AUTH_UNAVAILABLE": 503,
+    "OVERLOADED": 503,
 }
 
 ALL_ERROR_STATUS = {**ERROR_STATUS, **SERVER_ONLY_ERROR_STATUS}
