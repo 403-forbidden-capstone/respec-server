@@ -89,6 +89,8 @@ def setup(app: FastAPI, settings: Settings, *, ops: OpsSettings | None = None) -
 async def ops_summary(request: Request) -> EdgeJSONResponse:
     await _authorize_summary(request)
     state = request.app.state
+    if getattr(state, "llm", None):
+        await ai_setup.refresh(state.llm)  # LLM 호출이 없어도 지금 프롬프트 판이 보이게
     body = build_summary(
         version=state.settings.app_version,
         registry=state.ops_registry,

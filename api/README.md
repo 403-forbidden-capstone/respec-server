@@ -166,6 +166,7 @@ Edge `_shared/ai/llm.ts` · `prompts/index.ts` · `render.ts`의 서버판. **�
 | `prompts.py` · `render.py` · `schema.py` · `stray.py` | 프롬프트 md · 템플릿 · 구조화 출력 스키마 · 외국 글자 고치기 |
 | `gemini.py` · `llm_types.py` | Gemini REST 클라이언트(키는 머리글로만) · 요청 · 결과 · 기록 칸 |
 | `cost.py` · `records.py` · `setup.py` | 단가 · 하루 상한 장부 · `ai_calls` 쓰기 · 앱 시작 때 조립 |
+| `prompt_store.py` | 지점별로 쓸 프롬프트 판 (아래 "프롬프트 판 바꾸기") |
 
 | 안전장치 (값은 `core/safety/config.py`) | 값 |
 |---|---|
@@ -184,6 +185,27 @@ Edge `_shared/ai/llm.ts` · `prompts/index.ts` · `render.ts`의 서버판. **�
 - Edge와 다른 것: 시간 초과 다시 보내기를 안 함 · 대체 모델 · 헤징 · 비용 상한 · Gemini 호출의 `cost_usd`가 남음 · 분당 · 하루 모델 한도표(`quota.ts`)는 안 옮김
 - 프롬프트 · 스키마 · 시험 기대값은 `node dev/gen_ai_assets.mjs --main-repo <본 레포 클론>`으로 만듦(손으로 안 고침). 본 레포가 바뀌면 다시 돌리고 `pytest tests/ai`
 - 시험은 가짜 클라이언트 · 가짜 네트워크만 씀 (Gemini 실호출 없음)
+
+### 프롬프트 판 바꾸기 (배포 없이, 완결점 L4)
+
+글의 정본은 본 레포(공개)의 `docs/ai-lab/prompts/<이름>.md`. 서버 설정 표 `server_settings`의 `ai_prompt_active` 값이 지점마다 쓸 판을 가리킴:
+
+```json
+{"T1": {"name": "T1.v1.8", "commit": "<40자리 커밋>", "sha256": "<파일 지문 64자리>"}}
+```
+
+**먼저 한 번**: 표의 CHECK가 아는 키만 받아서, 본 레포 마이그레이션으로 `ai_prompt_active` 키를 늘려야 함(적용 전에는 줄이 없어 이미지에 든 판만 씀).
+
+1. 새 판 파일을 본 레포에 올림(GitHub에 push된 커밋)
+2. `cd api && uv run python ../dev/prompt_pin.py --main-repo <본 레포 클론> --point T1 --name T1.v1.8` → SQL이 찍힘(서버와 같은 검사를 통과한 판만)
+3. SQL을 Supabase SQL 편집기에서 실행. 되돌리기: `--point T1 --reset`
+4. 약 1분 뒤 `/ops/summary`의 `llm_gateway.prompts`에서 `source: "table"` · `error: null` 확인
+
+- 서버는 표를 30초마다 다시 읽고, 핀이 바뀌면 그 커밋의 파일을 받아 sha256 · 이름 · 출력 스키마 · 템플릿 변수를 확인한 뒤 메모리에 둠
+- **실패하면** 직전에 쓰던 판, 처음부터면 이미지에 든 판(`app/ai/prompts`). 배포 · 재시작 직후 GitHub를 못 부르면 이미지 판으로 시작
+- 새 템플릿 변수나 새 출력 스키마가 필요한 판은 표로 못 바꿈(코드와 같이 배포). 이미지 판이 `{{#…}}` 구간 안에서만 쓰는 변수는 그 구간 안에서만 쓸 수 있음
+- 바뀐 기록은 `/ops/summary`에 최근 30개(배포하면 비움). 호출마다 쓴 판은 `ai_calls.prompt_version`
+- Edge AI의 프롬프트는 이 표와 상관없음(본 레포 Edge 배포를 따름)
 
 ## 장소 함수 (`routers/places.py` · `kakao.py` · `kakao_parse.py` · `core/read.py`, S4 · 완결점 1-12)
 

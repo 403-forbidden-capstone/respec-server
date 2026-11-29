@@ -276,7 +276,34 @@ def _llm_gateway(raw: Any) -> dict | None:
         "blocked_cost",
         "blocked_user",
     )
-    return {**row, "budget": _pick(_dict(raw).get("budget"), budget_keys)}
+    return {
+        **row,
+        "budget": _pick(_dict(raw).get("budget"), budget_keys),
+        "prompts": _prompts(_dict(raw).get("prompts")),
+    }
+
+
+def _prompts(raw: Any) -> dict | None:
+    """프롬프트 판 — 지점마다 지금 판과 바뀐 기록 (이름 · 커밋 · 지문 · 오류 코드만, 글은 없음)"""
+    if not isinstance(raw, dict):
+        return None
+    points = _dict(raw.get("points"))
+    history = raw.get("history") if isinstance(raw.get("history"), list) else []
+    return {
+        "table_error": raw.get("table_error"),
+        "points": {
+            point: _pick(row, ("name", "source", "commit", "sha256", "error"))
+            for point, row in points.items()
+        },
+        "history": [
+            {
+                k: v
+                for k, v in _dict(entry).items()
+                if k in ("at", "point", "from", "to", "source", "commit", "error")
+            }
+            for entry in history
+        ],
+    }
 
 
 def build_summary(
