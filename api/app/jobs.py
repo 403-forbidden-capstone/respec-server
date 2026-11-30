@@ -5,6 +5,7 @@
   server  실제로 함. 성공하면 스케줄러가 last_success_at을 기록 (pg_cron이 이것을 보고 Edge 호출을 건너뜀)
 없는 손잡이(None)는 "아직 서버에 구현 없음" — 표가 그 손잡이를 고르면 스케줄러가 낮추고 오류 로그를 남김 (scheduler.py).
 shadow는 wake-check만 구현(S3). server는 세 작업 모두 구현(S7, 완결점 3-2 · 3-3 · 3-5): 서비스 키 클라이언트로 Edge와 같은 본문을 돌림.
+voice-commit(대화 자동 정리)은 server만.
 서버 본문은 async라 `async_runtime.runtime`(스케줄러 프로세스의 이벤트 루프 하나)에서 돌리고, 동기 Handler 모양에 맞춰 한 줄 요약(수만)으로 줄임.
 실패는 예외로 올림 → 스케줄러가 last_success_at을 안 씀 → pg_cron이 Edge를 부름.
 """
@@ -17,8 +18,10 @@ from typing import Any
 from .async_runtime import runtime
 from .db import Db
 from .jobs_roll import kakao_lookup, run_alarm_roll
-from .jobs_server import run_suggestion_generate, run_wake_check
+from .jobs_server import run_suggestion_generate, run_voice_commit, run_wake_check, scheduler_gateway
+from .shared.env import get_env, get_settings
 from .shared.supabase import create_service_client
+from .talk.quota import QuotaGate, quota_from_env
 
 Handler = Callable[[Db, datetime], str | None]  # (DB, 기준 시각) → 로그에 남길 요약 (없으면 None)
 
@@ -118,6 +121,22 @@ def suggestion_generate_server(_db: Db, now: datetime) -> str:
     )
 
 
+def voice_commit_server(_db: Db, now: datetime) -> str:
+    """Edge voice-commit 서비스 키 길과 같은 처리 — 지난 기준일 대화의 자동 정리 (한 회차 정리 3개 · 새 정리는 60초 안에만 시작)"""
+
+    async def go() -> dict[str, Any]:
+        return await run_voice_commit(
+            create_service_client(),
+            now,
+            llm=scheduler_gateway(),
+            quota=QuotaGate(quota_from_env(get_env)),
+            io_user_ids=get_settings().ai_log_io_ids,
+        )
+
+    result = runtime.run(go())
+    return _counts(result, ("pending", "waiting", "done", "errors", "left"))
+
+
 JOBS: tuple[Job, ...] = (
     Job(
         "wake-check",
@@ -128,4 +147,6 @@ JOBS: tuple[Job, ...] = (
     ),
     Job("alarm-roll", every_minutes(5), server=alarm_roll_server),
     Job("suggestion-generate", daily_at(9), server=suggestion_generate_server),  # 매일 18:00 KST
+    # Edge pg_cron 'voice-auto-commit'(10분마다)과 같은 정시. AI 호출로 오래 걸릴 수 있어 목록 맨 끝
+    Job("voice-commit", every_minutes(10), server=voice_commit_server),
 )

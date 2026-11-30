@@ -116,7 +116,8 @@ def test_daily_at_is_0900_utc_which_is_1800_kst():
 
 def test_registered_jobs_match_m1_rows():
     # 본 레포 M1이 server_routes(kind = 'job') · server_heartbeat에 미리 넣은 이름과 같아야 함 (이름이 다르면 표 줄을 못 찾아 edge로 봄)
-    assert [job.name for job in JOBS] == ["wake-check", "alarm-roll", "suggestion-generate"]
+    # voice-commit의 server_routes 줄은 본 레포 후속 마이그레이션이 넣음 — 줄이 없으면 edge
+    assert [job.name for job in JOBS] == ["wake-check", "alarm-roll", "suggestion-generate", "voice-commit"]
 
 
 # ---------- 하트비트 (alive_at) ----------
@@ -126,7 +127,7 @@ def test_heartbeat_writes_alive_at_for_every_job_regardless_of_mode(rest):
     s = make_scheduler(rest)
     t0 = BOUNDARY - timedelta(minutes=2)
     s.tick(t0)
-    assert set(rest.heartbeat) == {"wake-check", "alarm-roll", "suggestion-generate"}
+    assert set(rest.heartbeat) == {"wake-check", "alarm-roll", "suggestion-generate", "voice-commit"}
     assert all(row["alive_at"] == t0.isoformat() for row in rest.heartbeat.values())
     assert rest.success_writes() == []  # alive_at만 — last_success_at은 건드리지 않음
 

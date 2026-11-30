@@ -137,3 +137,4 @@ class LlmResult:
     code: str | None = None  # 실패: 코드
     message: str | None = None  # 실패: 화면에 보여 줘도 되는 정해진 안내 문구
     reason: str | None = None  # 실패: 개발자용 까닭 (로그에만, 300자)
+    user: str | None = None  # call_point가 채운 user 글 (보낸 그대로 — ai_calls.io의 input)

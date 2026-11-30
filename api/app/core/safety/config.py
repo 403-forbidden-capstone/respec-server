@@ -31,6 +31,8 @@ DB_READ = Policy(timeout=3.0, retries=1, wall_clock=False)
 PUSH = Policy(timeout=5.0, retries=1)
 PUSH_CONNECT_SECONDS = 2.5  # 푸시의 연결 시간 제한 — 연결 실패는 다시 보냄(보내지 않았으니 두 번 안 감)
 LLM = Policy(timeout=8.0, retries=1, breaker=True, limit="llm")  # 차단기는 모델마다, 동시 수는 LLM 전체
+# Gemini Live 1회용 토큰(auth_tokens, app/talk/live_token.py) — Edge처럼 다시 보내지 않음. 실패는 VOICE_UNAVAILABLE
+LIVE_TOKEN = Policy(timeout=10.0)
 
 # 기다림: 시도가 늘수록 두 배 + 흔들기. 첫 다시 = 0.5 ~ 1초 사이
 BACKOFF_BASE_SECONDS = 0.5
@@ -55,6 +57,23 @@ REQUEST_BUDGETS: dict[str, float | None] = {
     "/fn/alarm-commit": 25.0,
     "/fn/appointment-edit": 25.0,
     "/fn/alarm-roll": None,
+    # 대화 시작 · Live 토큰 — LLM 관문을 안 부름. 앱 대기(20초)보다 조금 짧게
+    "/fn/voice-session": 18.0,
+    "/fn/voice-live-token": 18.0,
+    "/fn/routine-live-token": 18.0,
+    # 기상 대본 15초 + 음성 두 번(30초씩) — 앱 · 폰의 대기(90초)보다 조금 짧게
+    "/fn/alarm-briefing": 85.0,
+    "/fn/alarm-briefing-device": 85.0,
+    # 알람이 울리는 중 — 폰 읽기 한도(15초) 안
+    "/fn/group-status-device": 14.0,
+    # 대화 한 턴 — 원본 turn.ts의 서버 전체 마감(TURN_DEADLINE_MS 30초)과 같음 (앱 대기 40초). LLM 한 호출은 TURN_SECONDS 안
+    "/fn/voice-turn": 30.0,
+    # 대화 끝 정리 — T2(19초, 다시 · 대체) + T5(9초). 앱 대기(45초)보다 조금 짧게. 서비스 키 길의 뒤 작업에는 안 걸림
+    "/fn/voice-commit": 43.0,
+    # 모델 12초 · 다른 요청을 기다리면 15초 — 앱 대기(20초)보다 조금 짧게
+    "/fn/weekly-summary": 19.0,
+    # 사진 읽기: 모델 전체 마감 28초(Edge와 같음, ai/anthropic.py) + DB — 앱 대기(35초)보다 조금 짧게
+    "/fn/timetable-extract": 33.0,
 }
 TURN_SECONDS = 15.0  # 대화 한 턴. 위 표에 없는 /fn/* 의 기본값이기도 함
 

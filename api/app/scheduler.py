@@ -7,7 +7,7 @@
        edge    아무것도 안 함 (pg_cron이 Edge를 부름)
        shadow  세기만 함 (쓰기 · 푸시 없음), 결과를 로그 한 줄로 — Edge와 대조하려고. 정시 기준으로 세므로 정시 전에만 돎
        server  실제로 함. 지금 시각 기준으로 처리하고, 성공하면 server_heartbeat.last_success_at 기록 (pg_cron이 이것을 보고 Edge 호출을 건너뜀)
-              wake-check · alarm-roll · suggestion-generate 모두 구현됨(jobs.py). 본문은 async라 async_runtime의 루프 하나에서 돌림. 실패하면 기록 안 함
+              wake-check · alarm-roll · suggestion-generate · voice-commit 모두 구현됨(jobs.py). 본문은 async라 async_runtime의 루프 하나에서 돌림. 실패하면 기록 안 함
      서버 구현이 아직 없는 작업이 server로 정해지면 shadow로 낮추고 오류 로그를 남김 — 성공 기록은 안 함 → pg_cron이 계속 Edge를 부름
      (기상 확인이 조용히 멈추는 길을 막음). 표를 못 읽거나 모르는 값이면 edge로 봄 (= 서버는 아무것도 안 함)
 되돌리기: server_routes의 mode를 edge로 한 줄 바꾸면 다음 회차부터 서버는 안 함. 서버가 멈춰도 pg_cron이 Edge로 이어받음.
@@ -28,6 +28,7 @@ from .core.config import Settings
 from .core.errors import AppError
 from .db import Db, DbError
 from .jobs import JOBS, Job
+from .jobs_server import close_gateway
 from .ops.agent import start_ops_agent
 
 log = logging.getLogger("respec.scheduler")
@@ -210,6 +211,10 @@ def main() -> int:
     finally:
         if ops_agent is not None:
             ops_agent.stop()
+        try:
+            runtime.run(close_gateway())  # AI 관문의 뒤 작업 정리
+        except Exception as exc:  # noqa: BLE001
+            log.error("scheduler 종료 중 AI 관문 닫기 실패: %s", type(exc).__name__)
         try:
             runtime.close()  # httpx 클라이언트 닫기가 실패해도 아래 DB 닫기 · 종료 로그는 남김
         except Exception as exc:  # noqa: BLE001

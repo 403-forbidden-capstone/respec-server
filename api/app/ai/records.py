@@ -1,5 +1,7 @@
 """ai_calls 표 (본 레포) — 호출마다 한 줄 쓰기 · 오늘 쓴 비용 읽기. 서버 키(service_role)로만
 
+record_call = 관문이 지점 호출마다 부름, record_calls = 본 레포 `_shared/ai/session.ts` recordCalls (부른 쪽이 만든 시각 · 여러 줄)
+
 쓰기가 실패해도 AI 답은 그대로 씀(로그에는 지점 · 오류 코드만). 비용 읽기는 cost_usd · created_at 칸만 — io · user_id · session_id는 안 읽음.
 """
 

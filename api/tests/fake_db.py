@@ -443,6 +443,18 @@ class FakeQuery:
 
     # alarm_events를 읽을 때 `alarms(…, appointment_participants(…))` 왼쪽 임베드 — 없는 쪽은 None (PostgREST 왼쪽 조인). 거른 뒤에 붙임
     def _with_left_embeds(self, rows: list[Row]) -> list[Row]:
+        # 가입 그룹 읽기(group_members → groups(group_name)) — 그룹이 없으면 None. 줄에 groups를 직접 넣은 시험은 그대로
+        if self._table == "group_members" and re.search(r"(^|[,\s])groups\(", self._columns):
+            joined: list[Row] = []
+            for r in rows:
+                if "groups" in r:
+                    joined.append(r)
+                    continue
+                group = next(
+                    (g for g in self._db.rows("groups") if _eq(g.get("group_id"), r.get("group_id"))), None
+                )
+                joined.append({**r, "groups": dict(group) if group else None})
+            return joined
         if self._table != "alarm_events" or not re.search(r"(^|[,\s])alarms\(", self._columns):
             return rows
         nested = "appointment_participants(" in self._columns

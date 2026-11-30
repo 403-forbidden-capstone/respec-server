@@ -15,6 +15,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .ai import setup as ai_setup
 from .core import safety
+from .core.background import Background
 from .core.config import Settings
 from .core.errors import AppError, code_for_status, error_body
 from .core.http import EdgeCompatMiddleware, EdgeJSONResponse, error_response
@@ -25,17 +26,27 @@ from .core.safety.rate import UserRateLimiter
 from .ops import web as ops_web
 from .routers import (
     account_delete,
+    alarm_briefing,
+    alarm_briefing_device,
     alarm_commit,
     alarm_events_device,
     alarm_roll,
     alarm_suggest,
     appointment_edit,
     briefing_device,
+    group_status_device,
     health,
     me,
     notify,
     places,
+    routine_live_token,
     suggestion_apply,
+    timetable_extract,
+    voice_commit,
+    voice_live_token,
+    voice_session,
+    voice_turn,
+    weekly_summary,
 )
 from .shared import supabase as shared_supabase
 
@@ -66,10 +77,12 @@ def create_app(
             ttl_seconds=settings.jwks_cache_ttl_seconds,
             min_refetch_seconds=settings.jwks_min_refetch_seconds,
         )
-        app.state.llm = ai_setup.create_gateway(settings, client)  # 서버 LLM 관문 (app/ai, 아직 라우트 없음)
+        app.state.llm = ai_setup.create_gateway(settings, client)  # 서버 LLM 관문 (app/ai)
+        app.state.background = Background()  # 응답 뒤에도 도는 작업 (voice-commit 자동 정리)
         try:
             yield
         finally:
+            await app.state.background.wait()
             await ai_setup.close(app.state.llm)
             shared_supabase.configure(None, None)
             await client.aclose()
@@ -127,6 +140,16 @@ def create_app(
     app.include_router(alarm_events_device.router)
     app.include_router(notify.router)
     app.include_router(suggestion_apply.router)
+    app.include_router(voice_session.router)
+    app.include_router(voice_live_token.router)
+    app.include_router(routine_live_token.router)
+    app.include_router(alarm_briefing.router)
+    app.include_router(alarm_briefing_device.router)
+    app.include_router(group_status_device.router)
+    app.include_router(voice_turn.router)
+    app.include_router(voice_commit.router)
+    app.include_router(weekly_summary.router)
+    app.include_router(timetable_extract.router)
     app.add_middleware(BudgetMiddleware)  # 요청마다 전체 마감 (core/safety)
     ops_web.setup(app, settings)  # /ops/summary · /ops/ingest · 주소별 응답 시간 · 바깥 호출 재기 (app/ops)
     app.add_middleware(EdgeCompatMiddleware)  # 맨 바깥 (마지막에 더한 것이 가장 바깥)

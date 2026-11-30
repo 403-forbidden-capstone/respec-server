@@ -72,7 +72,9 @@ def test_안쪽에서_쓰면_바깥_마감도_끝():
 def test_주소별_요청_마감():
     assert budget_seconds("/fn/place-search") == 4.0
     assert budget_seconds("/fn/alarm-roll") is None
-    assert budget_seconds("/fn/voice-turn") == safety.config.TURN_SECONDS == 15.0
+    assert budget_seconds("/fn/new-route") == safety.config.TURN_SECONDS == 15.0  # 표에 없는 /fn/*
+    assert budget_seconds("/fn/voice-turn") == 30.0  # 원본 turn.ts의 서버 전체 마감
+    assert budget_seconds("/fn/voice-commit") == 43.0  # 앱 대기 45초보다 조금 짧게
     assert budget_seconds("/health") is None
     assert budget_seconds("/ops/summary") is None
 
