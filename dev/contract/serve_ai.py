@@ -94,8 +94,7 @@ def _add_routes(app) -> None:
         except ModuleNotFoundError:
             quota = None
         if quota is not None:
-            quota._shared_log.entries.clear()
-            quota._shared_log.in_flight = 0
+            quota._function_logs.clear()  # 함수마다 따로 센 보낸 기록
         settings = Settings()  # 바뀐 환경에서 다시
         state.settings = settings
         shared_supabase.configure(settings, state.http)
