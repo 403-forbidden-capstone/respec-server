@@ -194,3 +194,10 @@ def test_js_json_유한하지_않은_숫자는_null():
         js_json({"a": math.inf, "b": [1.5, -math.inf, math.nan], "c": "한글", "d": None})
         == '{"a":null,"b":[1.5,null,null],"c":"한글","d":null}'
     )
+
+
+def test_js_json_짝_없는_서러게이트는_이스케이프():
+    """JSON.stringify(ES2019): 이모지 가운데가 잘린 글은 \\udxxx — 그대로 UTF-8로 보낼 수 있음. 온전한 이모지는 그대로"""
+    out = js_json({"text": "그리고 \ud83d", "whole": "😀"})
+    assert out == '{"text":"그리고 \\ud83d","whole":"😀"}'
+    out.encode("utf-8")

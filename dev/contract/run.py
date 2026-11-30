@@ -8,8 +8,12 @@ import argparse
 import json
 import sys
 import time
+from pathlib import Path
 
 import harness as h
+
+# AI 함수 그룹 (cases_ai.py · ai_harness.py) — 가짜 모델 서버 · patch_edge_ai.py가 필요해 기본 목록에는 안 넣음
+AI_GROUPS = ("ai-session", "ai-turn", "ai-commit", "ai-live", "ai-weekly", "ai-timetable", "ai-briefing", "ai-group")
 
 
 def load(groups: set[str]) -> list[h.Case]:
@@ -62,12 +66,19 @@ def main() -> int:
     ap.add_argument(
         "--group",
         default="suggest,commit,roll,edit,wake,editpush,suggestgen,sync,account,device,notify,apply,keys",
-        help="suggest,commit,roll,edit(앞 4개) · wake,editpush,suggestgen(푸시 · 예약 작업, 가짜 Expo 필요) · sync(11/15 뒤 바뀐 동작) · account,device,notify,apply(2-19로 옮긴 함수, notify는 가짜 Expo 필요) · keys(요청 키, 서버만)",
+        help="suggest,commit,roll,edit(앞 4개) · wake,editpush,suggestgen(푸시 · 예약 작업, 가짜 Expo 필요) · sync(11/15 뒤 바뀐 동작) · account,device,notify,apply(2-19로 옮긴 함수, notify는 가짜 Expo 필요) · keys(요청 키, 서버만) · ai-session,ai-turn,ai-commit,ai-live,ai-weekly,ai-timetable,ai-briefing,ai-group(AI 함수, 가짜 모델 서버 필요) · ai(AI 전부)",
     )
+    ap.add_argument("--profile", default="default", help="AI 그룹의 시험 설정 default · nokey · quota-tpm · quota-rpd (patch_edge_ai.py --profile과 같게)")
     ap.add_argument("--out", default="")
     ap.add_argument("--show", action="store_true", help="같은 경우도 응답 상태를 보여 줌")
     args = ap.parse_args()
     groups = set(args.group.split(","))
+    if "ai" in groups:
+        groups = (groups - {"ai"}) | set(AI_GROUPS)
+    ai_groups = [g for g in AI_GROUPS if g in groups]
+    groups -= set(AI_GROUPS)
+    if ai_groups and not groups:
+        return 1 if run_ai(ai_groups, args, args.out) else 0
     cases = [c for c in load(groups) if args.only in c.name]
     env = h.setup_env()
     report: list[dict] = []
@@ -142,7 +153,17 @@ def main() -> int:
         with open(args.out, "w", encoding="utf-8") as fh:
             json.dump(report, fh, ensure_ascii=False, indent=1)
     key_failed = run_keys(env, args.only) if "keys" in groups else 0
-    return 1 if key_failed else 0
+    # 기존 그룹과 같이 돌리면 AI 결과는 <이름>.ai.json에 따로
+    ai_out = str(Path(args.out).with_suffix(".ai.json")) if args.out else ""
+    ai_failed = run_ai(ai_groups, args, ai_out) if ai_groups else 0
+    return 1 if key_failed or ai_failed else 0
+
+
+def run_ai(groups: list[str], args: argparse.Namespace, out: str) -> int:
+    """AI 함수 그룹(ai_harness.py) → 틀 오류 수"""
+    import ai_harness
+
+    return ai_harness.run(groups, args.only, args.profile, out)
 
 
 def run_keys(env: h.Env, only: str) -> int:

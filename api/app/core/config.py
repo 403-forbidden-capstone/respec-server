@@ -51,6 +51,16 @@ class Settings(BaseSettings):
     gemini_api_key: SecretStr | None = None
     gemini_text_model: str | None = None
     gemini_fallback_model: str | None = None
+    # AI 대화(voice-turn · voice-commit, 원본 Edge와 같은 이름). 사용량 관문 AI_LIMIT_RPM · TPM · RPD · CONCURRENCY는
+    # os.environ에서 읽음(talk/quota.py quota_from_env)
+    # 이 사용자들의 모델 호출 입력 · 출력 글만 ai_calls.io에 남김 (쉼표로 나눈 사용자 id — 시드 · 팀 계정)
+    ai_log_io_user_ids: str | None = None
+    # '1'이면 voice-turn에서 T2F ∥ T1을 미리 같이 부름 (빠르지만 호출이 늘 수 있음)
+    ai_parallel_preview: str | None = None
+
+    # Anthropic(Claude) — 시간표 사진 읽기 (app/ai/anthropic.py). 키가 없으면 NOT_CONFIGURED. 모델을 비우면 claude-haiku-5-5
+    anthropic_api_key: SecretStr | None = None
+    anthropic_model: str | None = None
 
     jwt_audience: str = "authenticated"
     jwt_leeway_seconds: int = 10  # 서버 · Supabase 시계 어긋남 허용
@@ -86,6 +96,10 @@ class Settings(BaseSettings):
         if level not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
             raise ValueError("LOG_LEVEL은 DEBUG · INFO · WARNING · ERROR · CRITICAL 중 하나")
         return level
+
+    @property
+    def ai_log_io_ids(self) -> list[str]:
+        return [part.strip() for part in (self.ai_log_io_user_ids or "").split(",") if part.strip()]
 
     @property
     def issuer(self) -> str:

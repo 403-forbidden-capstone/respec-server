@@ -100,6 +100,17 @@ CASES = {
         {"candidates": 5, "created": 2, "skipped": 3, "routine": {"users": 4, "created": 1, "skipped": 0}},
         "candidates=5 created=2 skipped=3 routine_users=4 routine_created=1 routine_skipped=0",
     ),
+    "voice-commit": (
+        "run_voice_commit",
+        {
+            "pending": 4,
+            "waiting": 1,
+            "done": [{"session_id": "s-1", "status": "DONE"}],
+            "errors": [],
+            "left": 2,
+        },
+        "pending=4 waiting=1 done=1 errors=0 left=2",
+    ),
 }
 
 
