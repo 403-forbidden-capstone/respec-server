@@ -14,8 +14,8 @@ from typing import Any
 from .errors import AppError
 
 MAX_BODY_CHARS = 100_000  # UTF-16 글자 수 (Edge 기본값)
-# JS의 \d는 ASCII 숫자만 · `$`는 맨 끝만 → re.ASCII + fullmatch
-_ISO_8601 = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?(Z|[+-]\d{2}:\d{2})", re.ASCII)
+# JS의 \d는 ASCII 숫자만 · `$`는 맨 끝만 → re.ASCII + fullmatch. 오프셋의 분은 59까지 — JS는 `+09:60`을 못 읽는데 Python은 받음
+_ISO_8601 = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?(Z|[+-]\d{2}:[0-5]\d)", re.ASCII)
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.ASCII | re.IGNORECASE)
 
 # JS String.prototype.trim이 지우는 글자: WhiteSpace(탭 · 수직탭 · 폼피드 · 스페이스 · NBSP · BOM · 유니코드 공백) + LineTerminator

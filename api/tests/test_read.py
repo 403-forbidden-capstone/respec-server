@@ -220,4 +220,8 @@ def test_bool_one_of_uuid_date_object_and_is_null():
     ]
     assert parse_iso("2026-02-30T10:00:00Z") == datetime(2026, 3, 2, 10, 0, tzinfo=UTC)  # Edge처럼 넘겨 읽음
     assert parse_iso("2026-02-32T10:00:00Z") is None  # 없는 날짜
+    assert parse_iso("2026-03-02T10:00:00+09:59") == datetime(2026, 3, 2, 0, 1, tzinfo=UTC)
+    for bad in ("+09:60", "+09:99", "-00:60", "+24:00"):  # Node Date.parse가 NaN인 오프셋
+        assert parse_iso(f"2026-03-02T10:00:00{bad}") is None, bad
+        assert parse_iso(f"2026-02-30T10:00:00{bad}") is None, bad
     assert parse_iso("2026-10-29T10:00Z") == datetime(2026, 10, 29, 10, 0, tzinfo=UTC)  # 초 생략 · Z
