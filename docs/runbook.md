@@ -284,7 +284,7 @@ update public.server_routes set mode = 'server' where kind = 'job' and name = 'w
 | 9 | 카카오 일 한도 사용량 | 카카오 개발자 콘솔 → 내 애플리케이션 → 통계 | 오늘 호출 수가 한도(도보 길찾기 1,000건/일)보다 충분히 아래 |
 | 10 | docker-ce 고정 | ubuntu에서 `apt-mark showhold` | `docker-ce` · `docker-ce-cli` · `containerd.io` · `docker-compose-plugin` |
 | 11 | 자동 업데이트의 자동 재시작 꺼짐 | ubuntu에서 `grep -rh '^Unattended-Upgrade::Automatic-Reboot "' /etc/apt/apt.conf.d/` | `Unattended-Upgrade::Automatic-Reboot "false";` 한 줄 |
-| 12 | 디스크 · 메모리 | ubuntu에서 `df -h /` · `free -m` | 디스크 80% 아래, swap 사용 100MB 이하 |
+| 12 | 디스크 · 메모리 | ubuntu에서 `df -h /` · `free -m` (정리: [옛판_정리.md](옛판_정리.md)) | 디스크 80% 아래, swap 사용 100MB 이하 |
 | 13 | 감시 | UptimeRobot 대시보드 | 감시 전부 Up |
 | 14 | 되돌리기 SQL 접근 | Supabase 대시보드에 들어갈 수 있는 팀원 전원이 SQL 편집기와 이 문서의 0-1 · 1 · 2절을 열 수 있음 | 각자 로그인해 보고 확인 |
 | 15 | 배포 금지 기간 | 서버 레포 Variable `DEPLOY_ENABLED` | 데모 앞뒤 규칙은 실행 문서(`서버전환_실행_1112.md`) 기준 |
