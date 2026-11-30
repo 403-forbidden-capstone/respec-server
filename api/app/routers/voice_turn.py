@@ -20,7 +20,7 @@ from ..core.read import read_json
 from ..shared.auth import bearer_of
 from ..shared.env import get_env
 from ..shared.supabase import create_service_client, create_user_client
-from ..talk.quota import QuotaGate, quota_from_env
+from ..talk.quota import QuotaGate, function_log, quota_from_env
 from ..talk.turn import handle_voice_turn
 
 router = APIRouter()
@@ -37,8 +37,8 @@ async def voice_turn(request: Request, user: CurrentUser) -> dict[str, Any]:
         "service": create_service_client(),
         "llm": request.app.state.llm,
         "ioUserIds": settings.ai_log_io_ids,
-        # 사용량 관문 — 글 대화 · 일정 추출 호출을 이 프로세스 메모리에서 셈
-        "quota": QuotaGate(quota_from_env(get_env)),
+        # 사용량 관문 — 글 대화 · 일정 추출 호출을 이 프로세스 메모리에서 셈 (voice-turn 몫만)
+        "quota": QuotaGate(quota_from_env(get_env), function_log("voice-turn")),
         "parallelPreview": (settings.ai_parallel_preview or "").strip() == "1",
     }
     return await handle_voice_turn(deps, body)

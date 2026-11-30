@@ -14,7 +14,7 @@ from ..shared.auth import CurrentUserDb
 from ..shared.env import get_env
 from ..shared.supabase import create_service_client
 from ..shared.weekly_summary import handle_weekly_summary
-from ..talk.quota import QuotaGate, quota_from_env
+from ..talk.quota import QuotaGate, function_log, quota_from_env
 
 router = APIRouter()
 
@@ -30,7 +30,7 @@ async def weekly_summary(request: Request, user: CurrentUserDb) -> dict[str, Any
             "service": create_service_client(),
             "llm": llm,
             "model": llm.models.primary,  # geminiModel()
-            "gate": QuotaGate(quota_from_env(get_env)),
+            "gate": QuotaGate(quota_from_env(get_env), function_log("weekly-summary")),
         },
         body,
     )

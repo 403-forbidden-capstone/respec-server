@@ -32,7 +32,8 @@ PUSH = Policy(timeout=5.0, retries=1)
 PUSH_CONNECT_SECONDS = 2.5  # 푸시의 연결 시간 제한 — 연결 실패는 다시 보냄(보내지 않았으니 두 번 안 감)
 LLM = Policy(timeout=8.0, retries=1, breaker=True, limit="llm")  # 차단기는 모델마다, 동시 수는 LLM 전체
 # Gemini Live 1회용 토큰(auth_tokens, app/talk/live_token.py) — Edge처럼 다시 보내지 않음. 실패는 VOICE_UNAVAILABLE
-LIVE_TOKEN = Policy(timeout=10.0)
+# DB 호출과 같은 공용 연결 풀을 쓰므로 동시 수를 묶음 — 줄이 꽉 차거나 차례가 안 와도 VOICE_UNAVAILABLE
+LIVE_TOKEN = Policy(timeout=10.0, limit="live")
 
 # 기다림: 시도가 늘수록 두 배 + 흔들기. 첫 다시 = 0.5 ~ 1초 사이
 BACKOFF_BASE_SECONDS = 0.5
@@ -121,8 +122,14 @@ BREAKER_OPEN_SECONDS = 30.0
 BREAKER_MAX_SAMPLES = 512  # 창 안에 들고 있는 결과 수 상한 (메모리 고정)
 
 # --- 몰림 (동시 수 + 줄 길이) --- 프로세스마다 따로 셈 (api · scheduler)
-LIMITS: dict[str, int] = {"llm": 8, "predict": 2, "kakao": 4}
+LIMITS: dict[str, int] = {"llm": 8, "predict": 2, "kakao": 4, "live": 4}
 QUEUE_SIZE = 20
+
+# --- 시간표 사진 동시 처리 (app/routers/timetable_extract.py) --- 요청 하나가 모델 답이 올 때까지 사진 글(파싱한 값 · 모델 요청)을
+# 메모리에 들고 있어(api 컨테이너 한도 300MB) 본문을 읽기 **전에** 처리 중인 수를 자름. 줄을 세우지 않고 바로 429 + Retry-After
+TIMETABLE_MAX_IN_FLIGHT = 3  # api 프로세스 전체
+TIMETABLE_MAX_IN_FLIGHT_PER_USER = 1
+TIMETABLE_RETRY_AFTER_SECONDS = 10
 
 # --- 사용자당 요청 제한 (완결점 2-14) --- 로그인 토큰의 사용자 id마다. 앱의 정상 사용(장소 검색 타자 · 미리보기 반복)보다 넉넉히.
 # nginx의 IP당 제한(초당 30)은 그대로 — 이것은 한 계정이 여러 기기 · 스크립트로 몰아 보내는 것을 막음

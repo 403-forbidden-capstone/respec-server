@@ -28,6 +28,7 @@ async def alarm_briefing(request: Request, user: CurrentUserDb) -> dict[str, Any
             "db": user.db,
             "service": create_service_client(),
             "kinds": ["WAKE"],
+            "function": "alarm-briefing",
             "llm": state.llm,
             "tts": tts_from_settings(state.settings, state.http, state.llm, user.user_id),
         },

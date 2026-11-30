@@ -59,12 +59,18 @@ def _reject_constant(name: str) -> Any:
     raise ValueError(name)  # NaN · Infinity · -Infinity는 JSON이 아님 (JS JSON.parse도 거절)
 
 
-def read_json(raw: bytes, max_chars: int = MAX_BODY_CHARS) -> Any:
-    """Edge `readJson`: 너무 큼 · 비어 있음 · JSON 아님을 같은 문구의 VALIDATION_FAILED로"""
+def decode_body(raw: bytes, max_chars: int = MAX_BODY_CHARS) -> str:
+    """본문 글 — 상한(UTF-16 글자 수)을 넘으면 VALIDATION_FAILED"""
     # Fetch 표준의 `req.text()`는 본문 맨 앞 UTF-8 BOM을 지움 — utf-8-sig가 같은 일을 함 (본문 중간의 BOM은 그대로 두어 JSON 오류)
     text = raw.decode("utf-8-sig", errors="replace")
     if js_length(text) > max_chars:
         raise AppError("VALIDATION_FAILED", "요청이 너무 커요")
+    return text
+
+
+def read_json(raw: bytes, max_chars: int = MAX_BODY_CHARS) -> Any:
+    """Edge `readJson`: 너무 큼 · 비어 있음 · JSON 아님을 같은 문구의 VALIDATION_FAILED로"""
+    text = decode_body(raw, max_chars)
     if not js_trim(text):
         raise AppError("VALIDATION_FAILED", "요청 본문(JSON)이 비어 있어요")
     try:

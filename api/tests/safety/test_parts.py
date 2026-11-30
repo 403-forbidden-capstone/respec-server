@@ -240,5 +240,5 @@ def test_설정_값_표_그대로():
         10,
         30.0,
     )
-    assert c.LIMITS == {"llm": 8, "predict": 2, "kakao": 4} and c.QUEUE_SIZE == 20
+    assert c.LIMITS == {"llm": 8, "predict": 2, "kakao": 4, "live": 4} and c.QUEUE_SIZE == 20
     assert c.KAKAO.breaker and c.PREDICT.breaker and not c.DB_READ.breaker and not c.PUSH.breaker

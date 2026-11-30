@@ -3,6 +3,8 @@
 사용량은 이 프로세스의 메모리(QuotaLog)에서 셈 — DB를 쓰지 않음. 설정(0 = 끔): AI_LIMIT_RPM · AI_LIMIT_TPM · AI_LIMIT_RPD · AI_LIMIT_CONCURRENCY.
 TPM은 입력 토큰 기준이고 보낸 뒤에야 알 수 있어서 한 번에 CALL_TOKENS_GUESS로 어림해 미리 셈.
 판정 · 기록은 await 없이 한 번에 일어나 같은 프로세스의 동시 요청도 한도를 못 넘음. Edge 인스턴스와는 따로 셈.
+기록은 Edge처럼 **함수마다 따로**(function_log) — Edge는 함수 인스턴스가 따로라, 설정(env 이름 · 기본값)은 같아도
+한 함수의 호출이 다른 함수의 한도를 안 깎음. api · scheduler 프로세스끼리도 따로.
 """
 
 import math
@@ -68,15 +70,20 @@ class QuotaLog:
         }
 
 
-_shared_log = QuotaLog()
+_function_logs: dict[str, QuotaLog] = {}  # Edge 함수 이름 → 보낸 기록
+
+
+def function_log(function: str) -> QuotaLog:
+    """이 Edge 함수의 보낸 기록 — voice-commit은 앱 길 · 서비스 키 길 · 서버 작업이 같은 이름"""
+    return _function_logs.setdefault(function, QuotaLog())
 
 
 class QuotaGate:
-    """요청 하나(Run)의 관문 — 보내기 직전 acquire(자리 잡기), 끝나면 release"""
+    """요청 하나(Run)의 관문 — 보내기 직전 acquire(자리 잡기), 끝나면 release. log는 보통 function_log(함수 이름)"""
 
-    def __init__(self, limits: dict[str, Any], log: QuotaLog | None = None) -> None:
+    def __init__(self, limits: dict[str, Any], log: QuotaLog) -> None:
         self._limits = limits
-        self._log = _shared_log if log is None else log
+        self._log = log
         self._held = 0
 
     async def check(self, need: int) -> dict[str, Any]:

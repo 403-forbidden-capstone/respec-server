@@ -21,6 +21,7 @@ from .core.errors import AppError, code_for_status, error_body
 from .core.http import EdgeCompatMiddleware, EdgeJSONResponse, error_response
 from .core.jwks import JwksCache
 from .core.safety import config as safety_config
+from .core.safety.inflight import InFlightCap
 from .core.safety.middleware import BudgetMiddleware
 from .core.safety.rate import UserRateLimiter
 from .ops import web as ops_web
@@ -103,6 +104,9 @@ def create_app(
         safety_config.USER_REQUESTS_PER_MINUTE,
         safety_config.USER_LIMIT_MAX_USERS,
         burst=safety_config.USER_REQUEST_BURST,
+    )
+    app.state.timetable_cap = InFlightCap(
+        safety_config.TIMETABLE_MAX_IN_FLIGHT, safety_config.TIMETABLE_MAX_IN_FLIGHT_PER_USER
     )
 
     @app.exception_handler(AppError)

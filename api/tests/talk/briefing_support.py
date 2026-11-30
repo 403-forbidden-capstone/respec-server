@@ -78,6 +78,7 @@ def brief(db: FakeDb, gemini: FakeGemini, user: str, body, *, kinds=("WAKE",), n
                     "db": db,
                     "service": db,
                     "kinds": list(kinds),
+                    "function": "alarm-briefing",
                     "llm": llm,
                     "tts": create_tts("test-key", http, llm=llm, user_id=user),
                     "now": clock,

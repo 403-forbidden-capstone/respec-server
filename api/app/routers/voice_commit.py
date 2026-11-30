@@ -25,7 +25,7 @@ from ..shared.auth import bearer_of, is_service_call
 from ..shared.env import get_env
 from ..shared.supabase import create_service_client, create_user_client
 from ..talk.auto_commit import start_auto_commit
-from ..talk.quota import QuotaGate, quota_from_env
+from ..talk.quota import QuotaGate, function_log, quota_from_env
 from ..talk.voice_commit import handle_voice_commit
 
 router = APIRouter()
@@ -35,7 +35,8 @@ router = APIRouter()
 async def voice_commit(request: Request) -> Any:
     state = request.app.state
     io_user_ids = state.settings.ai_log_io_ids
-    quota = QuotaGate(quota_from_env(get_env))
+    # 본인 길 · 서비스 키 길이 같은 voice-commit 몫을 셈
+    quota = QuotaGate(quota_from_env(get_env), function_log("voice-commit"))
     if is_service_call(request):
         deps = {
             "service": create_service_client(),

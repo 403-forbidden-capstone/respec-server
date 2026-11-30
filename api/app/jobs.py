@@ -4,7 +4,7 @@
   shadow  세기만 함 (쓰기 · 푸시 없음). 한 줄 요약을 돌려주고 로그에 남음 — Edge와 대조하려고
   server  실제로 함. 성공하면 스케줄러가 last_success_at을 기록 (pg_cron이 이것을 보고 Edge 호출을 건너뜀)
 없는 손잡이(None)는 "아직 서버에 구현 없음" — 표가 그 손잡이를 고르면 스케줄러가 낮추고 오류 로그를 남김 (scheduler.py).
-shadow는 wake-check만 구현(S3). server는 세 작업 모두 구현(S7, 완결점 3-2 · 3-3 · 3-5): 서비스 키 클라이언트로 Edge와 같은 본문을 돌림.
+shadow는 wake-check만 구현(S3). server는 네 작업 모두 구현(앞의 셋은 S7, 완결점 3-2 · 3-3 · 3-5): 서비스 키 클라이언트로 Edge와 같은 본문을 돌림.
 voice-commit(대화 자동 정리)은 server만.
 서버 본문은 async라 `async_runtime.runtime`(스케줄러 프로세스의 이벤트 루프 하나)에서 돌리고, 동기 Handler 모양에 맞춰 한 줄 요약(수만)으로 줄임.
 실패는 예외로 올림 → 스케줄러가 last_success_at을 안 씀 → pg_cron이 Edge를 부름.
@@ -21,7 +21,7 @@ from .jobs_roll import kakao_lookup, run_alarm_roll
 from .jobs_server import run_suggestion_generate, run_voice_commit, run_wake_check, scheduler_gateway
 from .shared.env import get_env, get_settings
 from .shared.supabase import create_service_client
-from .talk.quota import QuotaGate, quota_from_env
+from .talk.quota import QuotaGate, function_log, quota_from_env
 
 Handler = Callable[[Db, datetime], str | None]  # (DB, 기준 시각) → 로그에 남길 요약 (없으면 None)
 
@@ -129,7 +129,7 @@ def voice_commit_server(_db: Db, now: datetime) -> str:
             create_service_client(),
             now,
             llm=scheduler_gateway(),
-            quota=QuotaGate(quota_from_env(get_env)),
+            quota=QuotaGate(quota_from_env(get_env), function_log("voice-commit")),
             io_user_ids=get_settings().ai_log_io_ids,
         )
 

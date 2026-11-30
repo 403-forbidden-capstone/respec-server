@@ -7,4 +7,4 @@ from app.talk import quota
 
 @pytest.fixture(autouse=True)
 def _fresh_quota_log(monkeypatch):
-    monkeypatch.setattr(quota, "_shared_log", quota.QuotaLog())
+    monkeypatch.setattr(quota, "_function_logs", {})

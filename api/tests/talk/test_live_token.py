@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from app.ai.prompts import bundled_prompt
+from app.core import safety
 from app.core.errors import AppError
 from app.shared import js
 from app.talk.live_token import (
@@ -276,3 +277,52 @@ def test_루틴_토큰_본문은_지침_도구를_잠금_그대로_보냄() -> N
 
     assert make(handler, body=body) == {"token": "auth_tokens/abc", "model": LIVE_MODEL}
     assert sent == [body]
+
+
+def _held_calls(count: int) -> tuple[list[int], list[Any]]:
+    """토큰 count개를 한꺼번에 — Google은 풀어 줄 때까지 답을 안 줌. → (동시에 가장 많이 도착한 수 · 도착한 수, 결과들)"""
+    release = asyncio.Event()
+    seen = [0, 0, 0]  # 지금, 가장 많았던 수, 전부
+
+    async def handler(_request: httpx.Request) -> httpx.Response:
+        seen[0] += 1
+        seen[1] = max(seen[1], seen[0])
+        seen[2] += 1
+        await release.wait()
+        seen[0] -= 1
+        return httpx.Response(200, json={"name": "auth_tokens/abc"})
+
+    async def go() -> list[Any]:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            opts = {"http": client, "log": lambda *_: None}
+            tasks = [asyncio.create_task(create_live_token("k", opts)) for _ in range(count)]
+            async with asyncio.timeout(5):
+                for _ in range(50):  # 줄 · 거절까지 자리를 잡게
+                    await asyncio.sleep(0)
+                while seen[0] < min(count, safety.config.LIMITS["live"]):
+                    await asyncio.sleep(0.001)
+                seen_before = seen[:]
+                release.set()
+                results = await asyncio.gather(*tasks, return_exceptions=True)
+            assert seen_before[0] == seen_before[2]  # 풀기 전에는 상한만큼만 도착
+            return results
+
+    results = asyncio.run(go())
+    return seen[1:], results
+
+
+def test_동시에_4개까지만_보내고_나머지는_줄() -> None:
+    assert safety.config.LIVE_TOKEN.limit == "live" and safety.config.LIMITS["live"] == 4
+    (peak, total), results = _held_calls(10)
+    assert (peak, total) == (4, 10)
+    assert [r["token"] for r in results] == ["auth_tokens/abc"] * 10
+    [bucket] = safety.registry().snapshot()["limits"]
+    assert (bucket["name"], bucket["active"], bucket["waiting"], bucket["peak"]) == ("live", 0, 0, 4)
+
+
+def test_줄까지_차면_보내지_않고_VOICE_UNAVAILABLE(monkeypatch) -> None:
+    monkeypatch.setattr(safety.config, "QUEUE_SIZE", 0)
+    (peak, total), results = _held_calls(6)
+    assert (peak, total) == (4, 4)
+    refused = [r for r in results if isinstance(r, AppError)]
+    assert [(e.code, e.status) for e in refused] == [("VOICE_UNAVAILABLE", 503)] * 2

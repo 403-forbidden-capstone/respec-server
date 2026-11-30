@@ -5,7 +5,8 @@ db = 읽기에 쓰는 클라이언트(앱 길은 사용자 DB(RLS), 기기 길�
 응답에 refresh_at(ms) — 기상 알람만, 그 아침의 전날 대화가 아직 새벽 정리 전이면 다시 받을 시각. 아니면 None.
 Gemini 대본 · 음성은 알람 날 새벽 4시 · 정리 뒤에만 (hold_gemini).
 
-a = {userId, db, service, kinds, llm(서버 LLM 관문), tts(Tts | None — Edge의 키가 있으면 createTts), now?() → ms}
+a = {userId, db, service, kinds, function(부른 Edge 함수 이름 — 사용량 관문을 함수마다 따로 셈),
+     llm(서버 LLM 관문), tts(Tts | None — Edge의 키가 있으면 createTts), now?() → ms}
 """
 
 import json
@@ -15,7 +16,8 @@ import time
 from typing import Any
 
 from ..core.errors import INTERNAL_MESSAGE, AppError
-from ..talk.quota import QuotaGate, quota_from_env
+from ..core.read import decode_body
+from ..talk.quota import QuotaGate, function_log, quota_from_env
 from ..talk.session import record_calls
 from ..talk.tts_quota import db_tts_quota
 from .briefing_load import load_wake_data
@@ -47,9 +49,11 @@ def _reject_constant(name: str) -> Any:
 
 
 def read_briefing_body(raw: bytes) -> Any:
-    """두 함수의 `req.json().catch(() => ({}))` — JSON이 아니면 {}. 본문이 null이면 Edge는 TypeError로 500 (원본 그대로)"""
+    """두 함수의 `req.json().catch(() => ({}))` — JSON이 아니면 {}. 본문이 null이면 Edge는 TypeError로 500 (원본 그대로).
+    서버만: 다른 주소와 같은 본문 상한(10만 자)을 먼저 봄 — 넘으면 "요청이 너무 커요" (Edge의 두 함수에는 상한이 없음)"""
+    text = decode_body(raw)
     try:
-        body = json.loads(raw.decode("utf-8-sig", errors="replace"), parse_constant=_reject_constant)
+        body = json.loads(text, parse_constant=_reject_constant)
     except (ValueError, RecursionError):
         return {}
     if body is None:
@@ -188,7 +192,7 @@ async def brief_alarm(a: dict[str, Any], body: Any) -> dict[str, Any]:
                 "alarmId": alarm_id,
                 "llm": llm,
                 "model": llm.models.primary,  # geminiModel()
-                "gate": QuotaGate(quota_from_env(get_env)),
+                "gate": QuotaGate(quota_from_env(get_env), function_log(a["function"])),
                 "record": record,
                 **({"now": a["now"]} if a.get("now") else {}),
             },

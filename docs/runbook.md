@@ -20,6 +20,7 @@
 | 스케줄러가 멈춤(감시 메일 · `/health/deep` scheduler 실패) | pg_cron이 알아서 Edge로 이어받음(20분 안). 원인 확인 | 4 · 5 |
 | 컨테이너 재시작 반복 · 디스크 80% · CPU 크레딧 바닥 | 해당 줄을 `edge`로 → 원인 처리 | 1 |
 | 전원 401/503(JWKS 못 받음) | `edge`로 | 1 |
+| 서버 `voice-commit` 작업(대화 자동 정리)이 계속 실패 | 작업 줄을 `edge`로 | 8 |
 | 카카오 429(일 한도) | 되돌려도 안 풀림(같은 키) → 앱 안내, 다음 날 | — |
 | Supabase 자체 장애 | 되돌려도 소용없음 → 기다림 | — |
 | 인증서 만료 임박 | `certbot renew` 확인 | 7 |
@@ -167,7 +168,7 @@ select cron.schedule('suggestion-generate-safety', '15 9 * * *', $cmd$select pri
 select jobid, jobname, username, schedule, command, active from cron.job order by jobname;
 ```
 
-원복해도 `voice-auto-commit` · `friend-requests-expire` · `friend-records-purge`는 M1이 안 건드렸으므로 그대로.
+원복해도 `voice-auto-commit` · `friend-requests-expire` · `friend-records-purge`는 M1이 안 건드렸으므로 그대로. (`voice-auto-commit`은 본 레포 마이그레이션 `20261130011500`부터 `run_job('voice-commit')` — 1-3(전부 `edge`)을 하면 Edge를 부름)
 
 ## 3. 이미지 되돌리기 (서버)
 
@@ -216,11 +217,12 @@ SQL 편집기: `select job_name, alive_at, last_success_at from public.server_he
 |---|---|---|
 | wake-check · alarm-roll (5분마다) | pg_cron이 Edge를 부름(M1 이전과 같음) | 서버의 마지막 성공(`last_success_at`)이 **12분 안**이면 pg_cron이 건너뜀. 없으면 Edge를 부름 → 서버가 멈춘 뒤 이어받기까지 최악 약 17분, 문서에는 **20분 안** |
 | suggestion-generate (매일 18:00 KST) | 18:00에 pg_cron이 Edge를 부름. 18:15 안전망은 아무것도 안 함 | 18:00 pg_cron은 건너뜀(서버가 같은 시각에 함). **18:15 안전망**이 "오늘(한국 날짜) 서버 성공 기록 없음"이면 Edge를 부름 |
+| voice-commit (10분마다, 본 레포 `20261130011500`부터) | pg_cron `voice-auto-commit`이 Edge를 부름 | 서버의 마지막 성공이 12분 안이면 pg_cron이 건너뜀. 작업이 계속 실패할 때는 8절 |
 | 앱의 함수 호출(`place-search` 등) | `edge`면 Edge | `server`면 서버. 못 읽으면(표 읽기 실패) 전부 Edge. 읽기 함수는 서버가 연속 3번 못 쓸 상태면 5분간 Edge |
 
 - 앱이 표를 읽는 간격은 1분(실패 30초. 11/29 E4 전 빌드는 5분). 그래서 1절의 값을 바꿔도 앱은 최대 1분 뒤에 따라옴.
 - 위 표의 17분 · 20분은 자동 넘김(#676)이 꺼졌을 때의 값. 켜져 있고 스케줄러가 `down`으로 판정되면 5분 작업은 최악 약 10분(0-1절).
-- 서버 구현이 없는 작업이 `server`로 설정되면 스케줄러가 `shadow`로 낮추고 오류 로그를 남김(성공 기록 안 씀) → pg_cron이 계속 Edge를 부름. 지금은 세 작업 모두 `server` 구현이 있고, `shadow` 구현은 wake-check에만 있음(`api/app/jobs.py`).
+- 서버 구현이 없는 작업이 `server`로 설정되면 스케줄러가 `shadow`로 낮추고 오류 로그를 남김(성공 기록 안 씀) → pg_cron이 계속 Edge를 부름. 지금은 네 작업 모두 `server` 구현이 있고, `shadow` 구현은 wake-check에만 있음(`api/app/jobs.py`).
 - 시간이 필요한 시험은 이 표의 숫자를 기준으로 기다림(5분 작업은 20분, 제안은 18:15 이후).
 
 ## 6. 확인 SQL
@@ -283,3 +285,22 @@ update public.server_routes set mode = 'server' where kind = 'job' and name = 'w
 | 13 | 감시 | UptimeRobot 대시보드 | 감시 전부 Up |
 | 14 | 되돌리기 SQL 접근 | Supabase 대시보드에 들어갈 수 있는 팀원 전원이 SQL 편집기와 이 문서의 0-1 · 1 · 2절을 열 수 있음 | 각자 로그인해 보고 확인 |
 | 15 | 배포 금지 기간 | 서버 레포 Variable `DEPLOY_ENABLED` | 데모 앞뒤 규칙은 실행 문서(`서버전환_실행_1112.md`) 기준 |
+
+## 8. AI 함수 · 대화 자동 정리 (E5)
+
+**서버 `voice-commit` 작업이 계속 실패하면**(Gemini 키 · 한도) 작업 줄을 `edge`로 되돌림. 실패한 구간은 30분 → 1 · 2 · 4 · 8시간 쉬었다 다시 하고, 쉬는 구간만 있는 회차는 서버가 성공으로 기록해 pg_cron이 건너뜀 → Edge가 거의 이어받지 않음. 이미 실패한 구간은 되돌린 뒤에도 쉬는 시간이 지나야 Edge가 다시 함.
+
+```sql
+update public.server_routes set mode = 'edge' where kind = 'job' and name = 'voice-commit' returning kind, name, mode;
+```
+
+실패 확인(ubuntu 계정): `sudo docker logs --since 24h respec-scheduler-1 2>&1 | grep -E "job=voice-commit|auto-commit|자동 정리"`
+
+**서버에 새로 필요한 env 이름**(`/srv/respec/api.env`, 전체 뜻은 `.env.example`. 넣은 값은 컨테이너가 다시 만들어질 때(다음 배포) 반영)
+
+| 이름 | 비우면 |
+|---|---|
+| `ANTHROPIC_API_KEY` | 시간표 사진 읽기가 `NOT_CONFIGURED` |
+| `AI_LIMIT_RPM` · `AI_LIMIT_TPM` · `AI_LIMIT_RPD` · `AI_LIMIT_CONCURRENCY` | 8 · 200000 · 300 · 4 (0 = 끔). Edge 비밀값과 따로, 서버도 함수마다 따로 셈 |
+
+**nginx 변경은 배포로 반영 안 됨** — `deploy/nginx/*`를 바꾼 PR(E5: 브리핑 두 주소 대기 95초 · 시간표 본문 6MB)은 머지 뒤 `deploy/server-setup.md` 8절대로 올려 `bootstrap.sh --skip-upgrade`를 다시 돌림. 안 돌리면 본문이 1MB를 넘는 시간표 사진은 413, 60초를 넘는 브리핑은 504. 위 AI 함수 줄을 `canary` · `server`로 바꾸기 전에 반영함.

@@ -15,6 +15,7 @@ from app.core.safety.middleware import budget_seconds
 from app.main import create_app
 from app.shared.briefing_device import device_token_hash
 from app.shared.js import to_iso
+from app.talk import quota
 from tests.conftest import USER_ID, bearer, make_settings
 from tests.fake_db import FakeDb
 
@@ -268,3 +269,85 @@ def test_그룹_상태_TTS가_실패하면_글만(world):
     assert response.status_code == 200
     assert response.json()["audio"] is None and response.json()["text"]
     assert len(world.gemini.tts) == 1  # 다시 안 부름
+
+
+GROUP_ROW = {
+    "group_id": "g1",
+    "group_name": "캡스톤",
+    "nickname": "수연",
+    "is_me": False,
+    "wake_status": "SCHEDULED",
+}
+
+
+def one_request_per_user(monkeypatch) -> None:
+    """앱을 만들기 전에 부를 것 — 사용자당 한도를 1건으로"""
+    monkeypatch.setattr(safety_config, "USER_REQUESTS_PER_MINUTE", 1)
+    monkeypatch.setattr(safety_config, "USER_REQUEST_BURST", 1)
+
+
+@pytest.mark.parametrize(
+    ("url", "body"),
+    [
+        ("/fn/alarm-briefing-device", {"alarm_id": "00000000-0000-4000-8000-000000000000"}),
+        ("/fn/group-status-device", {"level": 3}),
+    ],
+)
+def test_기기_길도_사용자당_분당_한도_429(fake, monkeypatch, url, body):
+    one_request_per_user(monkeypatch)
+    w = World(fake, monkeypatch)
+    w.db.rpc_handlers["group_wake_for_device"] = lambda args: [GROUP_ROW]
+    with TestClient(w.app, raise_server_exceptions=False) as client:
+        # 틀린 기기 키는 안 셈
+        assert client.post(url, json=body, headers=device("bdk_" + "b" * 43)).status_code == 401
+        assert client.post(url, json=body, headers=device()).status_code != 429
+        done = (len(w.db.rpc_calls), len(w.gemini.tts), w.gemini.script)
+        blocked = client.post(url, json=body, headers=device())
+    assert error(blocked) == (429, "RATE_LIMITED", "요청이 몰려 있어요. 잠시 후 다시 시도해 주세요")
+    assert 1 <= int(blocked.headers["retry-after"]) <= 60
+    assert (len(w.db.rpc_calls), len(w.gemini.tts), w.gemini.script) == done  # 막힌 요청은 아무것도 안 함
+
+
+def test_기기_길과_로그인_길은_같은_사용자_통(fake, signer, monkeypatch):
+    one_request_per_user(monkeypatch)
+    w = World(fake, monkeypatch)
+    with TestClient(w.app, raise_server_exceptions=False) as client:
+        assert client.post("/fn/alarm-briefing", json={}, headers=bearer(signer.token())).status_code == 400
+        assert client.post("/fn/alarm-briefing-device", json={}, headers=device()).status_code == 429
+
+
+@pytest.mark.parametrize("url", ["/fn/alarm-briefing", "/fn/alarm-briefing-device"])
+def test_브리핑_본문_상한_10만_자(world, signer, url):
+    headers = device() if url.endswith("-device") else bearer(signer.token())
+    # 상한까지는 JSON이 아니면 예전처럼 {}
+    for content in ("x" * 100_000, '{"pad": "' + "a" * 99_000 + '"}', ""):
+        response = world.client.post(url, content=content, headers=headers)
+        assert error(response) == (400, "VALIDATION_FAILED", "alarm_id가 필요해요")
+    big_json = '{"alarm_id": "' + world.wake + '", "pad": "' + "a" * 100_000 + '"}'
+    # 글자 수는 UTF-16 단위 (이모지 하나 = 2)
+    for content in ("x" * 100_001, big_json, "\U0001f600" * 50_001):
+        response = world.client.post(url, content=content.encode(), headers=headers)
+        assert error(response) == (400, "VALIDATION_FAILED", "요청이 너무 커요")
+    assert world.gemini.script == 0 and world.reserves == 0
+
+
+def test_사용량_관문은_앱_길과_기기_길이_따로(world, signer, monkeypatch):
+    monkeypatch.setenv("AI_LIMIT_RPM", "1")
+
+    def script_of(url: str, headers: dict[str, str]) -> str:
+        world.db.rows("wake_scripts").clear()  # 저장된 대본을 지워 매번 모델 길로
+        response = world.client.post(url, json={"alarm_id": world.wake}, headers=headers)
+        assert response.status_code == 200, response.text
+        return response.json()["script"]
+
+    assert script_of("/fn/alarm-briefing", bearer(signer.token())) == "MADE"
+    assert script_of("/fn/alarm-briefing-device", device()) == "MADE"
+    assert world.gemini.script == 2
+    # 같은 길의 두 번째는 1분 1건에 걸림
+    assert script_of("/fn/alarm-briefing", bearer(signer.token())) != "MADE"
+    assert script_of("/fn/alarm-briefing-device", device()) != "MADE"
+    assert world.gemini.script == 2
+    assert {name: len(log.entries) for name, log in quota._function_logs.items()} == {
+        "alarm-briefing": 1,
+        "alarm-briefing-device": 1,
+    }
