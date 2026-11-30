@@ -127,3 +127,13 @@ def test_patch_destination_이름이_비거나_공백이면_거절():
     """patch.destination 이름이 비거나 공백이면 조용히 무시하지 않고 거절 (로컬 리뷰 반영)"""
     body = {"action": "UPDATE", "appointment_id": ID, "patch": {"destination": {"name": "   "}}}
     assert issues_of(body) == ["patch.destination.name"]
+
+
+def test_update_expected_updated_at은_글자_그대로_읽음():
+    """마이크로초 유지, 안 보내면 칸이 없음, 시각이 아니면 거절 (2-12)"""
+    body = {"action": "UPDATE", "appointment_id": ID, "patch": {"title": "x"}}
+    version = "2026-10-26T00:00:00.123456+00:00"
+    assert read({**body, "expected_updated_at": version})["expected_updated_at"] == version
+    assert "expected_updated_at" not in read(body)
+    assert issues_of({**body, "expected_updated_at": "어제"}) == ["expected_updated_at"]
+    assert issues_of({**body, "expected_updated_at": 1}) == ["expected_updated_at"]

@@ -18,6 +18,8 @@
 
 ## 준비 (순서대로)
 
+스택 DB 볼륨이 남아 있으면 `start`가 옛 스키마로 뜸 — 본 레포 마이그레이션이 늘었으면 `npx supabase@2.119.0 --workdir dev/.stack db reset`(이 격리 스택만) 뒤 시험.
+
 [docs/local-dev.md](../../docs/local-dev.md)의 `prepare` → `start` → `env`까지 한 뒤:
 
 | 할 일 | 명령 (서버 레포 맨 위) |
@@ -34,7 +36,7 @@ Edge는 도커 안에서 돌아 가짜 서버를 `host.docker.internal:28999`로
 ## 실행
 
 ```bash
-python dev/contract/run.py                          # 전부 (13그룹 · 465경우, 10분쯤)
+python dev/contract/run.py                          # 전부 (13그룹 · 471경우, 10분쯤)
 python dev/contract/run.py --group wake,editpush    # 그룹만
 python dev/contract/run.py --only "토큰 없음"        # 이름에 글자가 든 경우만
 python dev/contract/run.py --out dev/.stack/계약시험.json   # 경우별 요약(응답 · 보낸 푸시)과 다른 곳을 저장 (dev/.stack은 .gitignore 대상)
@@ -45,7 +47,7 @@ python dev/contract/run.py --out dev/.stack/계약시험.json   # 경우별 요�
 | `suggest` | alarm-suggest (미리보기) | 41 |
 | `commit` | alarm-commit (저장) | 47 |
 | `roll` | alarm-roll (본인 길 · 배치) | 23 |
-| `edit` | appointment-edit (수정 · 삭제 · 복원 · 나가기 · 중간 실패 원자성 4) | 55 |
+| `edit` | appointment-edit (수정 · 삭제 · 복원 · 나가기 · 중간 실패 원자성 4 · 동시 수정 6) | 61 |
 | `wake` | wake-check — 본인 미확인 · 친구 '깨워 볼까요?' · 후속 '일어났어요' | 30 |
 | `editpush` | appointment-edit 공동 약속 푸시 — 바뀜 · 취소 · 조용한 푸시 · 확인 필요 | 20 |
 | `suggestgen` | suggestion-generate (후보 · 만든 수 · 건너뛴 수 · 두 번째 실행) | 18 |

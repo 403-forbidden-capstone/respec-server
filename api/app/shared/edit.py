@@ -13,6 +13,7 @@ JS와 달라서 맞춘 곳: Date → UTC aware datetime(ms 정수는 js.ms) · M
 값 모양: AppointmentPatch · SeriesRow · EditRequest 등 JSON 닮은 값은 dict(TypedDict), DayWakeRow는 dataclass.
 """
 
+import re
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -106,6 +107,23 @@ def editor_verdict(*, row: dict[str, Any] | None, user_id: str) -> Literal["OK",
     if row.get("group_id") is not None or row.get("creator_id") == user_id:
         return "OK"
     return "NOT_VISIBLE"
+
+
+# ---------------------------------------------------------------------------
+# 약속의 판 (2-12)
+# ---------------------------------------------------------------------------
+
+_FRACTION = re.compile(r"\.(\d+)", re.ASCII)
+
+
+def same_version(a: str, b: str) -> bool:
+    """appointments.updated_at 두 글자가 같은 순간인지 — 마이크로초까지 (parse_iso는 밀리초에서 자름). 시간대 글자('Z' · '+09:00')와 소수점 뒤 0 개수가 달라도 같음"""
+
+    def key(iso: str) -> tuple[int, str]:
+        fraction = _FRACTION.search(iso)
+        return ms(parse_iso(iso)) // 1000, (fraction.group(1) if fraction else "").ljust(6, "0")[:6]
+
+    return key(a) == key(b)
 
 
 # ---------------------------------------------------------------------------
