@@ -254,6 +254,8 @@ select jobid, jobname, username, schedule, command, active from cron.job order b
 | 푸시 설정 | Edge 비밀값 목록(대시보드 Edge Functions → Secrets, 이름만)에 `EXPO_ACCESS_TOKEN`이 있으면 서버에도 있어야 함: `sudo grep -c '^EXPO_ACCESS_TOKEN=.' /srv/respec/api.env`가 `1`(값은 안 찍힘) |
 | 기록 · 푸시가 Edge와 같음 | shadow는 후보 수만 견줌. 기록 · 푸시는 계약 시험(`dev/contract` `wake` 그룹), 15분 뒤 푸시 영수증 확인은 단위 시험만 |
 
+대조 도구 `dev/wake_shadow_compare.py`, 순서와 SQL 모음은 [wake-check_전환_준비.md](wake-check_전환_준비.md) · [sql/wake-check_전환.sql](sql/wake-check_전환.sql).
+
 넘기기(SQL 편집기, 되돌리기는 `'shadow'`):
 
 ```sql
