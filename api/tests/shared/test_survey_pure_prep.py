@@ -135,7 +135,8 @@ def test_request_v2_provenance_and_fallback():
             blocked_host = await request_v2(http, "http://prepare-ml:8092", "testing-only", payload)
             return good, internal, blocked, blocked_host
 
-    assert asyncio.run(run()) == (27, 27, None, None)
+    used = {"minutes": 27, "version": None}  # 옛 이미지는 판 이름을 안 줌
+    assert asyncio.run(run()) == (used, used, None, None)
 
 
 def test_survey_pure_prep_preview_and_commit_persist_separate_duration():

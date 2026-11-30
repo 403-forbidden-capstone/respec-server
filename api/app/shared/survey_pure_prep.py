@@ -15,7 +15,7 @@ from typing import Any
 import httpx
 
 from ..core import safety
-from .prepare_ml import approved_ml_profile, calendar_features, previous_date_key
+from .prepare_ml import approved_ml_profile, calendar_features, note_used, previous_date_key, version_of
 from .server_settings import predict_settings
 from .supabase import create_service_client
 from .tz import local_date_key
@@ -58,7 +58,8 @@ def completed_history(
     return sorted(out, reverse=True)[:30]
 
 
-async def request_v2(client: httpx.AsyncClient, endpoint: str, token: str, request: dict) -> int | None:
+async def request_v2(client: httpx.AsyncClient, endpoint: str, token: str, request: dict) -> dict | None:
+    """쓸 수 있는 답이면 {"minutes": 분, "version": 판 이름 또는 None}, 아니면 None"""
     # Existing production API and ML container share a private Docker
     # network. This exact service URL is permitted without HTTPS because
     # traffic never exits that network; arbitrary HTTP hosts remain blocked.
@@ -106,7 +107,9 @@ async def request_v2(client: httpx.AsyncClient, endpoint: str, token: str, reque
             return None
         if not (5 <= minutes <= 240 and 0.5 <= ratio <= 2 and abs(minutes - v * ratio) <= 2):
             return None
-        return round(minutes)
+        version = version_of(data)
+        note_used(MODEL, version)
+        return {"minutes": round(minutes), "version": version}
     except Exception:
         return None
 
@@ -201,6 +204,12 @@ async def pure_prep_candidate(
                 predicted = await request_v2(client, endpoint, token, payload)
         if predicted is None:
             return base
-        return {"source": "MODEL", "model": MODEL_STORED, "minutes": predicted, "sampleCount": len(history)}
+        return {
+            "source": "MODEL",
+            "model": MODEL_STORED,
+            "minutes": predicted["minutes"],
+            "sampleCount": len(history),
+            **({"version": predicted["version"]} if predicted["version"] else {}),
+        }
     except Exception:
         return base

@@ -149,10 +149,12 @@ def _sync_send(original: Any) -> Any:
 def _predicting(kind: str) -> Any:
     def wrapper_of(original: Any) -> Any:
         async def call(*args: Any, **kwargs: Any):
+            started = time.perf_counter()
             result = await original(*args, **kwargs)
             try:
                 if _state["registry"] is not None:
-                    _state["registry"].predict(kind, result is not None)
+                    elapsed = (time.perf_counter() - started) * 1000
+                    _state["registry"].predict(kind, result is not None, elapsed)
             except Exception:  # noqa: BLE001
                 log.debug("예측 기록 실패", exc_info=False)
             return result

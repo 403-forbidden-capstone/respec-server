@@ -63,6 +63,29 @@ def norm(path):
     return os.path.normcase(os.path.abspath(path))
 
 
+# 모델 판 이름(폴더 하나) — 점 · 빗금을 안 받아 models 밖(../)으로 못 나감
+MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+
+
+def model_mount_ok(vols, app_dir):
+    """prepare-ml 의 마운트 — models 바로 아래 폴더 하나를 같은 이름으로, 읽기 전용"""
+    if len(vols) != 1:
+        return False
+    vol = vols[0]
+    target = vol.get("target", "")
+    prefix = "/app/models/"
+    name = target[len(prefix):] if target.startswith(prefix) else ""
+    return (
+        bool(MODEL_NAME.fullmatch(name))
+        and vol.get("type") == "bind"
+        # 원본 글자 그대로도 확인 — abspath 는 ".." 를 지워 버림
+        and ".." not in vol.get("source", "").replace("\\", "/").split("/")
+        and norm(vol.get("source", "")) == norm(os.path.join(app_dir, "models", name))
+        and vol.get("read_only") is True
+        and (vol.get("bind") or {}).get("create_host_path") is False
+    )
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--app-dir", required=True)
@@ -177,17 +200,8 @@ def main():
         vols = svc.get("volumes") or []
         if not spec["volumes"] and vols:
             bad(f"{name}: 마운트 금지")
-        if spec["volumes"]:
-            ok = (
-                len(vols) == 1
-                and vols[0].get("type") == "bind"
-                and norm(vols[0].get("source", "")) == os.path.join(app_dir, "models", "v4_age_only")
-                and vols[0].get("target") == "/app/models/v4_age_only"
-                and vols[0].get("read_only") is True
-                and (vols[0].get("bind") or {}).get("create_host_path") is False
-            )
-            if not ok:
-                bad(f"{name}: 마운트는 {app_dir}/models/v4_age_only 를 /app/models/v4_age_only 에 읽기 전용(create_host_path: false)으로 붙이는 하나뿐이어야 함")
+        if spec["volumes"] and not model_mount_ok(vols, app_dir):
+            bad(f"{name}: 마운트는 {app_dir}/models/<판> 을 같은 이름의 /app/models/<판> 에 읽기 전용(create_host_path: false)으로 붙이는 하나뿐이어야 함")
 
     if total > MAX_TOTAL_MEM:
         bad(f"mem_limit 합계 {total // MIB}MiB 가 1.1GiB(1126MiB) 를 넘음")

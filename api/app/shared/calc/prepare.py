@@ -62,6 +62,7 @@ class PrepareBasis(TypedDict):
     source: Literal["MANUAL", "PERSONAL", "DEFAULT", "MODEL"]
     confidence: Literal["HIGH", "MEDIUM", "LOW"]
     mlModel: NotRequired[str]
+    mlVersion: NotRequired[str]  # 서버판만 — 답한 모델 판 (예측 서버가 줄 때)
 
 
 class PrepareStats(TypedDict):

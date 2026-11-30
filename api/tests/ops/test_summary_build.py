@@ -58,3 +58,36 @@ def test_old_scheduler_report_does_not_show_its_memory():
     assert containers(reports)["scheduler"]["used_bytes"] == 30
     reports.put("scheduler", MEMORY, NOW - STALE_SECONDS - 1)
     assert "scheduler" not in containers(reports)
+
+
+def test_predict_row_has_counts_fallback_rate_and_wait_time():
+    reg = registry()
+    for ms in range(1, 19):  # 18건 성공 1 ~ 18ms
+        reg.predict("c1w4", True, ms)
+    reg.predict("c1w4", False, 1500)  # 대체 2건
+    reg.predict("c1w4", False, 0)
+    scheduler = registry()
+    scheduler.predict("pure_prep_v2", False, 30)
+    reports = ReportStore()
+    reports.put("scheduler", {"metrics": scheduler.export()}, NOW)
+    rows = {r["kind"]: r for r in build(reg, reports)["predict"]}
+    assert rows["c1w4"]["h1"] == {
+        "attempts": 20,
+        "fallback": 2,
+        "fallback_rate": 0.1,
+        "p50_ms": 9,
+        "p95_ms": 18,
+    }
+    assert rows["c1w4"]["today"] == {"attempts": 20, "fallback": 2, "fallback_rate": 0.1}
+    assert rows["pure_prep_v2"]["h1"]["p95_ms"] == 30
+
+
+def test_predict_row_without_calls_has_no_rate_or_wait_time():
+    row = next(r for r in build(registry())["predict"] if r["kind"] == "c1w4")
+    assert row["h1"] == {
+        "attempts": 0,
+        "fallback": 0,
+        "fallback_rate": None,
+        "p50_ms": None,
+        "p95_ms": None,
+    }

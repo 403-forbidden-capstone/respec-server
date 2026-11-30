@@ -93,6 +93,10 @@
 - 표를 바꾸면 **최대 30초 + `/health/deep` 결과 캐시(기본 5초) 안에** `/health/deep`에 보임 (완결점 2-3: 1분 안)
 - 확인 절차(운영): Supabase 대시보드 SQL Editor에서 `update public.server_settings set value = '<허용할 user_id>' where key = 'prepare_ml_allowed_user_ids';` 한 줄 → 1분 안에 `GET /health/deep`(토큰 없이)의 `ml.allowed_count`가 바뀜. 값 바꾸는 문장 모음은 본 레포 `supabase/ops/server-settings.sql`
 
+**어떤 판이 답했나** (완결점 3-3): 예측 서버가 `version`(`<모델 폴더>@<.cbm 해시 앞 8자리>`)을 주면 미리보기 응답의 `prepare.model_version`, api 로그(`respec.predict`: 값을 받을 때 `predict used model=… version=…`, 저장할 때 `predict saved appointment_id=… model=… version=…`)에 남김. DB에는 판 칸이 없음. 옛 예측 이미지는 판을 안 주고(로그에 `-`) 값은 그대로 씀. 판 바꾸기 · 되돌리기는 [`docs/runbook.md`](../docs/runbook.md) 9절.
+
+`/ops/summary`의 `predict`(종류 `c1w4` · `pure_prep_v2`, 프로세스 메모리 값): 최근 1시간 `h1` = 호출 `attempts` · 대체 `fallback` · 비율 `fallback_rate` · 알람 계산이 예측을 기다린 시간 `p50_ms` · `p95_ms`(성공 · 대체 모두, 차단기가 열려 안 부른 것은 0에 가까움), 오늘 `today` = 호출 · 대체 · 비율. 지금 판은 `alive.probe_ml.version`.
+
 ## 스케줄러 (`app/scheduler.py` · `jobs.py` · `db.py`, S3 · 완결점 1-10)
 
 예약 작업을 도는 프로세스(하나라 중복 없음). 설계 7절. 웹 비유: pg_cron(Supabase)이 "5분마다 Edge 함수를 부르는 알람"이라면, 이 프로세스는 같은 일을 서버가 대신 하되 **표(`server_routes`)가 허락한 작업만** 하는 일꾼임.

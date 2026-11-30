@@ -70,6 +70,24 @@ assert_not_contains "config JSON 에 비밀 값이 없음(--no-env-resolution)" 
 init_count=$(printf '%s' "$json" | "$PY" -c 'import json,sys; s=json.load(sys.stdin)["services"]; print(sum(1 for v in s.values() if v.get("init") is True))')
 assert_eq "세 서비스 모두 init: true" 3 "$init_count"
 
+echo "[5-2] 모델 판: versions.env 의 ML_MODEL 하나가 마운트 원본 · 대상 · CATBOOST_MODEL_DIR 을 같이 바꿈 (없으면 v4_age_only)"
+model_of() {
+  cfg --profile '*' -- --no-env-resolution --format json | "$PY" -c 'import json,os,sys; s=json.load(sys.stdin)["services"]["prepare-ml"]; v=s["volumes"][0]; print(os.path.basename(v["source"]), v["target"], s["environment"]["CATBOOST_MODEL_DIR"])'
+}
+assert_eq "ML_MODEL 없음 → 지금 폴더" "v4_age_only /app/models/v4_age_only /app/models/v4_age_only" "$(model_of)"
+printf 'ML_TAG=sha-def5678\nML_MODEL=v5_trial-2\n' >"$T/versions.env"
+assert_eq "ML_MODEL=v5_trial-2" "v5_trial-2 /app/models/v5_trial-2 /app/models/v5_trial-2" "$(model_of)"
+rc=0
+policy >/dev/null 2>&1 || rc=$?
+assert_eq "다른 판 이름도 정책 통과" 0 "$rc"
+for evil in '..' '../..' 'a/../..' '.hidden' 'a/b'; do
+  printf 'ML_TAG=sha-def5678\nML_MODEL=%s\n' "$evil" >"$T/versions.env"
+  rc=0
+  policy >/dev/null 2>&1 || rc=$?
+  assert_eq "ML_MODEL=$evil → 거부" 1 "$rc"
+done
+printf 'ML_TAG=none\n' >"$T/versions.env"
+
 echo "[6] 정책 점검기가 실제로 위반을 잡는지 (공개 포트 · 마운트 · 특권 · 이미지 · env_file · 추가 서비스 · 메모리 ...)"
 mutate() { # mutate 이름 "sed 식" → 정책이 위반 문구로 거부해야 함 (compose 가 깨져서 거부된 것은 인정 안 함)
   sed "$2" "$DEPLOY_DIR/compose.yml" >"$T/compose.yml"
@@ -99,6 +117,9 @@ mutate "env_file 을 다른 곳으로" 's#env_file: ./api.env#env_file: /etc/sha
 mutate "scheduler 시작 명령 바꾸기" 's#\["python", "-m", "app.scheduler"\]#["sh", "-c", "id"]#'
 mutate "prepare-ml profiles 제거" '/profiles: \["ml"\]/d'
 mutate "prepare-ml 모델 마운트를 쓰기 가능으로" 's#read_only: true#read_only: false#'
+mutate "prepare-ml 모델 마운트를 models 밖으로" 's#source: ./models/${ML_MODEL:-v4_age_only}#source: /etc#'
+mutate "prepare-ml 마운트 원본 · 대상의 판 이름이 다름" 's#source: ./models/${ML_MODEL:-v4_age_only}#source: ./models/other#'
+mutate "prepare-ml 마운트 대상을 앱 코드 자리로" 's#target: /app/models/${ML_MODEL:-v4_age_only}#target: /app#'
 mutate "로그 크기 제한 제거" 's#max-size: "10m"#max-size: "1g"#'
 mutate "security_opt 를 seccomp=unconfined 로" 's#no-new-privileges:true#seccomp=unconfined#'
 # 서비스 하나 추가 (sed 로는 어려워서 직접)

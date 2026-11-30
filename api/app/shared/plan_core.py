@@ -551,6 +551,7 @@ def compute_plan(i: PlanInputs, travel: Any, mode: str = "save") -> Plan:
                 "source": "MODEL",
                 "confidence": "LOW",  # 실제 서비스 대상에서 검증/보정 전: 높은 신뢰도를 주장하지 않음
                 "mlModel": ml["model"],
+                **({"mlVersion": ml["version"]} if ml.get("version") else {}),
             }
         else:
             predicted = fallback
@@ -586,6 +587,11 @@ def compute_plan(i: PlanInputs, travel: Any, mode: str = "save") -> Plan:
                 ),
                 "confidence": "LOW",
                 **({"mlModel": model} if source == "MODEL" and model in PURE_PREP_MODELS else {}),
+                **(
+                    {"mlVersion": pure["version"]}
+                    if source == "MODEL" and model in PURE_PREP_MODELS and pure.get("version")
+                    else {}
+                ),
             }
         # prepare_bound는 옛 단위(기상 → 출발)의 참여 칸에서 온 값이라 순수 준비시간에는 걸지 않음
         prepare = (
@@ -885,6 +891,8 @@ def to_suggestion(plan: Plan, inputs: PlanInputs | None = None) -> dict[str, Any
             "auto_minutes": prepare["autoMinutes"],
             "source": prepare["source"],
             **({"model": prepare["mlModel"]} if prepare.get("mlModel") else {}),
+            # 서버판만 — 어떤 판이 이 계산의 준비 시간을 정했나 (모델 값을 안 썼거나 판을 모르면 칸 자체가 없음, 앱은 안 읽어도 됨)
+            **({"model_version": prepare["mlVersion"]} if prepare.get("mlVersion") else {}),
             "common_p80": prepare["commonP80"],
             "correction": prepare["correction"],
             "sample_count": prepare["sampleCount"],

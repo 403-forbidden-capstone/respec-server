@@ -73,11 +73,12 @@ class Registry:
             self._ring(self._upstreams, name).add(at, ms, code)
             self._count(at, name, fail=is_failure(code), limited=code == 429)
 
-    def predict(self, kind: str, used: bool) -> None:
-        """예측 서버를 부르려던 한 번 — used=False면 원래 계산(P80 · 직접 넣은 준비시간)으로 떨어짐"""
+    def predict(self, kind: str, used: bool, ms: float) -> None:
+        """예측 서버를 부르려던 한 번 — used=False면 원래 계산(P80 · 직접 넣은 준비시간)으로 떨어짐.
+        ms = 알람 계산이 예측을 기다린 시간 (동시 수 줄 · 시간 제한 포함, 차단기가 열려 안 부르면 0에 가까움)"""
         with self._lock:
             at = self.clock()
-            self._ring(self._predict, kind).add(at, 0.0, PREDICT_USED if used else PREDICT_FALLBACK)
+            self._ring(self._predict, kind).add(at, ms, PREDICT_USED if used else PREDICT_FALLBACK)
             self._count(at, f"predict:{kind}", fail=not used)
 
     def route_samples(self, since: float) -> dict[str, list[Sample]]:

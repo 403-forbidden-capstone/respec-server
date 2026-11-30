@@ -180,6 +180,8 @@ def _predict(now: float, exports: list[dict]) -> list[dict]:
                     "attempts": len(recent),
                     "fallback": fell,
                     "fallback_rate": round(fell / len(recent), 4) if recent else None,
+                    # 알람 계산이 예측을 기다린 시간 (성공 · 대체 모두) — "예측이 죽어도 얼마나 늦어지나"
+                    **p50_p95(ms for _, ms, _ in recent),
                 },
                 "today": {
                     "attempts": attempts,

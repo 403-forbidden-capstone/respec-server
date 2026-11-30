@@ -6,6 +6,7 @@
 요청 키(Idempotency-Key)가 있으면 같은 요청을 다시 보내도 첫 결과를 그대로 돌려줌 (DB 함수가 private.request_keys로 막음). 키가 없으면 중복 방지 없음.
 """
 
+import logging
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -30,6 +31,8 @@ from .plan_core import Plan, PlanDraft, PlanInputs, pure_prep_persistence_of, re
 from .ring_package import AppointmentNotice, build_ring_packages, canceled_alarm_ids, subtitle_for
 from .supabase import Db
 from .tz import local_day_range
+
+log = logging.getLogger("respec.predict")
 
 
 @dataclass
@@ -337,6 +340,14 @@ async def persist_appointment(
     )
     after = saved["after"]
     saved_appointment = saved["appointment"]
+    # 어떤 판이 이 알람을 정했나 — DB에는 판 칸이 없어 로그로 남김. 같은 요청 다시 보내기(replayed)는 처음 저장이 아니라 안 남김
+    if plan.prepare.get("source") == "MODEL" and not saved.get("replayed"):
+        log.info(
+            "predict saved appointment_id=%s model=%s version=%s",
+            saved_appointment["appointment_id"],
+            plan.prepare.get("mlModel", "-"),
+            plan.prepare.get("mlVersion", "-"),
+        )
     return {
         "appointment_id": saved_appointment["appointment_id"],
         "participant_id": saved["participant_id"],

@@ -129,7 +129,7 @@ Actions 가 막혔을 때: PC 에서 `EC2_HOST=<IP> deploy/build-push.sh` (arm64
 
 ## 7. 예측 서버 켜기 (1-11)
 
-1. 모델 파일 2개를 `/srv/respec/models/v4_age_only/` 에 올리고(경로 · 전달 방법은 인계 문서) `sha256sum -c` 가 통과하는지 확인
+1. 모델 파일 2개를 `/srv/respec/models/v4_age_only/` 에 올리고(경로 · 전달 방법은 인계 문서) `sha256sum -c` 가 통과하는지 확인 (다른 판은 `/srv/respec/models/<판>/` — `versions.env` 의 `ML_MODEL`, 런북 9절)
    - 파일 소유 root, 읽기 전용(644). 깃 · 채팅 X.
 2. `ml.env` 의 `CATBOOST_API_TOKEN` 채움 (Edge 비밀 `PREPARE_ML_API_TOKEN` 과 같은 값, 같은 시간에).
 3. 서버 레포 PR: `deploy/versions.env` 의 `ML_TAG` 를 본 레포가 올린 이미지 태그(`sha-…`)로 — 머지하면 번들에 실려 감.

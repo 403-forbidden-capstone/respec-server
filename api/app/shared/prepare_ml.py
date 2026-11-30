@@ -2,11 +2,13 @@
 
 실험 기능이고 기본은 꺼짐. 켜는 조건 6가지(plan.py `_optional_ml_prediction`): 기능 플래그 · 이 계획이 허용 · 사용자 UUID 허용 목록 ·
 URL · 토큰 · 검증된 프로필(서버 전용 표). 어느 하나라도 어긋나거나 호출이 실패하면 None → 원래 P80 계산으로.
+판 이름(서버판): 예측 서버가 답에 넣는 `version`(모델 폴더@.cbm 해시 앞자리)을 값과 같이 돌려주고 로그에 남김 — 옛 이미지는 안 주므로 없어도 됨.
 안전장치(core/safety): 1.5초(요청 마감이 더 짧으면 남은 시간) · 다시 하지 않음 · 차단기 · 동시 2(줄 20). 막혀도 None → P80.
 MlPrediction · MlRequest · MlProfile은 JSON 모양이라 dict(TypedDict) — 키 이름은 원본 그대로.
 """
 
 import json
+import logging
 import math
 import re
 from datetime import UTC, date, datetime, timedelta
@@ -21,12 +23,15 @@ from ..kakao_parse import out_number
 from .js import ms, parse_iso
 from .tz import local_date_key
 
+log = logging.getLogger("respec.predict")
+
 MlModel = Literal["c1_mae", "w4_mae"]
 
 
 class MlPrediction(TypedDict):
     model: MlModel
     minutes: int
+    version: NotRequired[str]  # 어떤 판이 답했는지 (예: v4_age_only@16cc8bd7)
 
 
 class MlProfile(TypedDict, total=False):
@@ -54,6 +59,21 @@ PLAIN_HTTP_HOSTS = ("localhost", "127.0.0.1", "host.docker.internal", "prepare-m
 # Production inference is restricted to explicitly approved test user UUIDs.
 # Empty or malformed allowlists fail closed, even when PREPARE_ML_ENABLED=1.
 _UUID_PATTERN = re.compile(r"^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\Z", re.IGNORECASE)
+
+
+# 로그 · 응답에 그대로 싣으므로 정한 모양만 (폴더 이름@해시 앞 8자리)
+_VERSION_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}@[0-9a-f]{8}")
+
+
+def version_of(body: dict) -> str | None:
+    """예측 응답의 판 이름 — 없거나(옛 이미지) 모양이 다르면 None. 값(분)을 쓰는지에는 영향 없음"""
+    value = body.get("version")
+    return value if isinstance(value, str) and _VERSION_PATTERN.fullmatch(value) else None
+
+
+def note_used(model: str, version: str | None) -> None:
+    """예측 값을 받은 한 번 — 사용자 · 입력 · 값은 안 남김"""
+    log.info("predict used model=%s version=%s", model, version or "-")
 
 
 def may_use_ml(
@@ -229,7 +249,11 @@ async def request_ml_prediction(
             or minutes > 240
         ):
             return None
-        return {"model": request["model"], "minutes": int(minutes)}
+        prediction: MlPrediction = {"model": request["model"], "minutes": int(minutes)}
+        if version := version_of(body):
+            prediction["version"] = version
+        note_used(request["model"], version)
+        return prediction
 
     try:
         # 요청 전체(응답 읽기까지)에 시간 제한 — 원본의 AbortController와 같음
