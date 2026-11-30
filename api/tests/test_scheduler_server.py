@@ -62,11 +62,12 @@ def scheduler_for(rest: FakeRest, name: str | None = None) -> Scheduler:
 
 
 def drive(s: Scheduler, name: str) -> None:
-    """정시(앞당김이 있는 wake-check는 정시 30초 전)까지 틱 — server는 그때의 지금 시각으로 돎"""
+    """정시까지 틱 — 앞당김이 있는 wake-check도 server는 정시에, 그때의 지금 시각으로 돎"""
     job = next(j for j in JOBS if j.name == name)
     boundary = job.next_boundary(BOUNDARY - timedelta(seconds=1))
     s.tick(boundary - timedelta(minutes=1))
     s.tick(boundary - timedelta(seconds=job.lead_seconds))
+    s.tick(boundary)
 
 
 # 작업 이름 → (jobs.py가 부르는 본문 이름, 가짜가 돌려줄 응답, 로그 요약)
@@ -164,7 +165,7 @@ def test_server_mode_unexpected_exception_logs_kind_only(rest, started, monkeypa
     assert "KeyError" in caplog.text and "secret-value" not in caplog.text
 
 
-def test_wake_check_server_gets_current_time_not_the_boundary(rest, started, monkeypatch):
+def test_wake_check_server_runs_on_the_boundary_with_the_current_time(rest, started, monkeypatch):
     got: list[datetime] = []
 
     async def fake(db, now, **kwargs):
@@ -175,8 +176,10 @@ def test_wake_check_server_gets_current_time_not_the_boundary(rest, started, mon
     rest.modes = {"wake-check": "server"}
     s = scheduler_for(rest, "wake-check")
     s.tick(BOUNDARY - timedelta(minutes=1))
-    s.tick(BOUNDARY - timedelta(seconds=30))  # 앞당겨 깨어남 — 처리 기준은 정시가 아니라 그 순간
-    assert got == [BOUNDARY - timedelta(seconds=30)]
+    s.tick(BOUNDARY - timedelta(seconds=30))  # shadow가 세는 때 — server는 아직 안 돎
+    assert got == []
+    s.tick(BOUNDARY + timedelta(seconds=1))
+    assert got == [BOUNDARY + timedelta(seconds=1)]  # 처리 기준은 정시 값이 아니라 그 순간
 
 
 def test_server_mode_end_to_end_through_postgrest(rest):

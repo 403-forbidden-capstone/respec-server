@@ -516,30 +516,116 @@ def test_server_handler_success_records_last_success_at(rest, caplog):
     assert any(m == "server job=wake-check boundary=2026-11-15T03:05:00Z done=1" for m in lines(caplog))
 
 
-def test_server_handler_gets_the_current_time_not_the_early_boundary(rest):
-    """앞당김(정시 30초 전)은 shadow가 Edge보다 먼저 세려는 것 — server가 정시 값을 기준으로 받으면 아직 안 온 후보까지 처리하게 됨(3차 함정)"""
-    got: list[datetime] = []
-    shadow_got: list[datetime] = []
-    jobs = (
+def wake_jobs(runs: list[tuple[str, datetime]]) -> tuple[Job, ...]:
+    """실제 wake-check처럼 앞당김 30초가 있고, 어느 손잡이가 언제 · 어떤 기준 시각으로 불렸는지 적는 작업"""
+    return (
         Job(
             "wake-check",
             every_minutes(5),
-            lead_seconds=30,
-            shadow=lambda db, at: shadow_got.append(at) or "s",
-            server=lambda db, at: got.append(at) or "v",
+            lead_seconds=WAKE_SHADOW_LEAD_SECONDS,
+            shadow=lambda db, at: runs.append(("shadow", at)) or "s",
+            server=lambda db, at: runs.append(("server", at)) or "v",
         ),
     )
-    now = BOUNDARY - timedelta(seconds=20)
+
+
+def tick_every_second(s: Scheduler, start: datetime, end: datetime) -> None:
+    """start부터 end까지(끝 포함) 실제 루프처럼 1초마다"""
+    t = start
+    while t <= end:
+        s.tick(t)
+        t += timedelta(seconds=1)
+
+
+SEC = timedelta(seconds=1)
+ROUND = timedelta(minutes=5)
+
+
+def test_server_mode_runs_on_the_boundary_not_early_with_the_current_time(rest):
+    """앞당김(정시 30초 전)은 shadow가 Edge보다 먼저 세려는 것 — server는 Edge와 같이 정시에, 그 순간을 기준으로 돎"""
+    runs: list[tuple[str, datetime]] = []
+    rest.modes = {"wake-check": "server"}
+    s = make_scheduler(rest, wake_jobs(runs))
+    tick_every_second(s, BOUNDARY - timedelta(minutes=1), BOUNDARY - SEC)
+    assert runs == []
+    late = BOUNDARY + timedelta(seconds=0.4)  # 틱은 정시에 딱 맞지 않음
+    s.tick(late)
+    assert runs == [("server", late)]
+    tick_every_second(s, late + SEC, BOUNDARY + ROUND + timedelta(seconds=10))
+    assert [at for _, at in runs] == [late, late + ROUND]  # 회차마다 한 번
+
+
+def test_alarm_unconfirmed_for_30_minutes_is_processed_on_that_boundary_in_server_mode(rest):
+    """07:00 알람은 07:30 회차에 처리돼야 함 (find_missed_wake_alarms: scheduled_at <= p_now - 30분)"""
+    alarm = BOUNDARY - timedelta(minutes=30)
+    processed: list[datetime] = []
+
+    def server(db: Db, now: datetime) -> str:
+        if not processed and alarm <= now - timedelta(minutes=30):
+            processed.append(now)
+        return "ok"
+
+    jobs = (replace(wake_jobs([])[0], server=server),)
     rest.modes = {"wake-check": "server"}
     s = make_scheduler(rest, jobs)
+    tick_every_second(s, BOUNDARY - timedelta(minutes=6), BOUNDARY + timedelta(minutes=6))
+    assert processed == [BOUNDARY]
+
+
+@pytest.mark.parametrize(("late_by", "expected"), [(1, 1), (59, 1), (60, 0)])
+def test_server_mode_may_start_up_to_a_minute_late(rest, caplog, late_by, expected):
+    runs: list[tuple[str, datetime]] = []
+    rest.modes = {"wake-check": "server"}
+    s = make_scheduler(rest, wake_jobs(runs))
     s.tick(BOUNDARY - timedelta(minutes=1))
-    s.tick(now)
-    assert got == [now] and shadow_got == []  # server: 지금 시각
-    rest.modes = {"wake-check": "shadow"}
-    s2 = make_scheduler(rest, jobs)
-    s2.tick(BOUNDARY - timedelta(minutes=1))
-    s2.tick(now)
-    assert shadow_got == [BOUNDARY]  # shadow: Edge가 정시에 볼 후보와 맞추려고 정시
+    s.tick(BOUNDARY + timedelta(seconds=late_by))  # 앞당김 구간을 통째로 지나 깨어남
+    assert len(runs) == expected
+    assert any("회차 놓침 job=wake-check" in m for m in lines(caplog)) == (expected == 0)
+
+
+def test_server_mode_catches_up_after_a_long_block_without_running_old_rounds(rest, caplog):
+    runs: list[tuple[str, datetime]] = []
+    rest.modes = {"wake-check": "server"}
+    s = make_scheduler(rest, wake_jobs(runs))
+    s.tick(BOUNDARY - timedelta(minutes=1))
+    woke = BOUNDARY + timedelta(hours=2, seconds=10)
+    s.tick(woke)  # 03:05 ~ 05:00 회차는 놓침, 05:05는 아직 1분 안
+    assert any("count=24" in m for m in lines(caplog)) and runs == []
+    s.tick(woke + SEC)
+    assert runs == [("server", woke + SEC)]
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "this_round", "next_round"),
+    [
+        # 앞당김 구간(정시 30초 전 ~ 정시) 안에서 mode를 바꾼 경우
+        ("shadow", "server", [("shadow", BOUNDARY)], [("server", BOUNDARY + ROUND)]),
+        ("server", "shadow", [], [("shadow", BOUNDARY + ROUND)]),
+        ("server", "edge", [], []),
+        ("edge", "server", [], [("server", BOUNDARY + ROUND)]),
+        ("edge", "shadow", [], [("shadow", BOUNDARY + ROUND)]),
+    ],
+)
+def test_switching_inside_the_early_window(rest, caplog, before, after, this_round, next_round):
+    runs: list[tuple[str, datetime]] = []
+    rest.modes = {"wake-check": before}
+    s = make_scheduler(rest, wake_jobs(runs))
+    tick_every_second(s, BOUNDARY - timedelta(minutes=1), BOUNDARY - timedelta(seconds=10))
+    rest.modes = {"wake-check": after}
+    tick_every_second(s, BOUNDARY - timedelta(seconds=9), BOUNDARY + timedelta(seconds=90))
+    assert runs == this_round
+    runs.clear()
+    tick_every_second(s, BOUNDARY + timedelta(seconds=91), BOUNDARY + ROUND + timedelta(seconds=90))
+    assert runs == next_round
+    assert not any("회차 놓침" in m for m in lines(caplog))  # 대조 도구가 문제로 보는 줄은 안 남김
+
+
+@pytest.mark.parametrize(("mode", "reads"), [("shadow", 1), ("server", 2), ("edge", 1)])
+def test_switch_table_is_read_a_fixed_number_of_times_per_round(rest, mode, reads):
+    rest.modes = {"wake-check": mode}
+    s = make_scheduler(rest, wake_jobs([]))
+    tick_every_second(s, BOUNDARY - timedelta(minutes=1), BOUNDARY + timedelta(seconds=90))
+    assert len(rest.calls("GET", "/rest/v1/server_routes")) == reads
 
 
 @pytest.mark.parametrize("error", [DbError("ConnectError"), RuntimeError("boom")], ids=["DB 오류", "예외"])
