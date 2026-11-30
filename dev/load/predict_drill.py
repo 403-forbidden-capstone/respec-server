@@ -122,7 +122,14 @@ async def scenario(state: str | float | None, args: argparse.Namespace, tokens: 
     async with httpx.AsyncClient(timeout=35, trust_env=False) as http:
         # 로그인 열쇠 · 설정을 미리 받아 둠 — 허용 목록 밖 계정이라 예측 지표에는 안 들어감
         outsider = {"Authorization": f"Bearer {tokens[USERS]}", "apikey": anon}
-        await send(http, outsider, "alarm-suggest", body(rng, 5))
+        for _ in range(6):
+            warm = await send(http, outsider, "alarm-suggest", body(rng, 5))
+            if warm["status"] == 200:
+                break
+            # 공개 키(JWKS)를 한 번 못 받으면 10초 동안 전부 503이라 그 상태로 재면 값이 모두 쓸모없음
+            await asyncio.sleep(11)
+        else:
+            raise SystemExit(f"준비 요청이 계속 실패: {warm['status']} {warm['code']}")
         if state == "stop":
             docker("stop", "-t", "1", RELAY_CONTAINER)
         elif isinstance(state, float):
