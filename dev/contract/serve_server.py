@@ -24,5 +24,9 @@ BASE = os.environ.get("CONTRACT_EXPO_BASE", "http://127.0.0.1:28999")
 push.EXPO_PUSH_URL = f"{BASE}/--/api/v2/push/send"
 push.EXPO_RECEIPTS_URL = f"{BASE}/--/api/v2/push/getReceipts"
 
+import serve_ai  # noqa: E402
+
+serve_ai.install()  # AI 계약 시험: 모델 주소 → 가짜 모델 서버 · 시험용 AI 값 · /__contract/* (이 실행기에서만)
+
 if __name__ == "__main__":
     uvicorn.run("app.main:create_app", factory=True, host="127.0.0.1", port=28000, access_log=False)
