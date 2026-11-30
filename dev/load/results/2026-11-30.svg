@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="520" viewBox="0 0 760 520" font-family="sans-serif" font-size="12">
+<rect width="760" height="520" fill="#ffffff"/>
+<text x="56" y="22" font-size="15" fill="#111">동시 사용자별 응답 시간(ms) — 진한 막대 p95, 연한 막대 p50, 막대 위 오류율</text>
+<text x="56" y="292" font-size="15" fill="#111">api 컨테이너 최대 메모리(MiB, 상한 300) · scheduler(상한 256)</text>
+<line x1="56" x2="704" y1="250" y2="250" stroke="#ddd"/><text x="48" y="254" text-anchor="end" fill="#555">0</text>
+<line x1="56" x2="704" y1="480" y2="480" stroke="#ddd"/><text x="48" y="484" text-anchor="end" fill="#555">0</text>
+<line x1="56" x2="704" y1="150.0" y2="150.0" stroke="#ddd"/><text x="48" y="154.0" text-anchor="end" fill="#555">1143</text>
+<line x1="56" x2="704" y1="400.0" y2="400.0" stroke="#ddd"/><text x="48" y="404.0" text-anchor="end" fill="#555">150</text>
+<line x1="56" x2="704" y1="50" y2="50" stroke="#ddd"/><text x="48" y="54" text-anchor="end" fill="#555">2286</text>
+<line x1="56" x2="704" y1="320" y2="320" stroke="#ddd"/><text x="48" y="324" text-anchor="end" fill="#555">300</text>
+<rect x="98.8" y="235.1544046890036" width="20" height="14.845595310996414" fill="#9cc9c4"/><text x="108.8" y="231.1544046890036" text-anchor="middle" fill="#222">170</text>
+<rect x="122.8" y="218.58542559706063" width="20" height="31.41457440293938" fill="#0f766e"/><text x="132.8" y="214.58542559706063" text-anchor="middle" fill="#222">359</text>
+<text x="120.8" y="268" text-anchor="middle" fill="#111">10명 · 오류 0.0%</text>
+<rect x="98.8" y="453.3546666666667" width="20" height="26.645333333333333" fill="#0f766e"/><text x="108.8" y="449.3546666666667" text-anchor="middle" fill="#222">50</text>
+<rect x="122.8" y="461.76" width="20" height="18.24" fill="#94a3b8"/><text x="132.8" y="457.76" text-anchor="middle" fill="#222">34</text>
+<text x="120.8" y="498" text-anchor="middle" fill="#111">10명</text>
+<rect x="228.39999999999998" y="235.01443443268306" width="20" height="14.985565567316947" fill="#9cc9c4"/><text x="238.39999999999998" y="231.01443443268306" text-anchor="middle" fill="#222">171</text>
+<rect x="252.39999999999998" y="217.8155891872977" width="20" height="32.1844108127023" fill="#0f766e"/><text x="262.4" y="213.8155891872977" text-anchor="middle" fill="#222">368</text>
+<text x="250.39999999999998" y="268" text-anchor="middle" fill="#111">30명 · 오류 0.0%</text>
+<rect x="228.39999999999998" y="448.7253333333333" width="20" height="31.274666666666665" fill="#0f766e"/><text x="238.39999999999998" y="444.7253333333333" text-anchor="middle" fill="#222">59</text>
+<rect x="252.39999999999998" y="461.73333333333335" width="20" height="18.266666666666666" fill="#94a3b8"/><text x="262.4" y="457.73333333333335" text-anchor="middle" fill="#222">34</text>
+<text x="250.39999999999998" y="498" text-anchor="middle" fill="#111">30명</text>
+<rect x="358.0" y="234.69950135596184" width="20" height="15.300498644038143" fill="#9cc9c4"/><text x="368.0" y="230.69950135596184" text-anchor="middle" fill="#222">175</text>
+<rect x="382.0" y="211.1582538710524" width="20" height="38.841746128947605" fill="#0f766e"/><text x="392.0" y="207.1582538710524" text-anchor="middle" fill="#222">444</text>
+<text x="380.0" y="268" text-anchor="middle" fill="#111">60명 · 오류 0.0%</text>
+<rect x="358.0" y="452.4746666666667" width="20" height="27.525333333333336" fill="#0f766e"/><text x="368.0" y="448.4746666666667" text-anchor="middle" fill="#222">52</text>
+<rect x="382.0" y="461.57866666666666" width="20" height="18.421333333333333" fill="#94a3b8"/><text x="392.0" y="457.57866666666666" text-anchor="middle" fill="#222">35</text>
+<text x="380.0" y="498" text-anchor="middle" fill="#111">60명</text>
+<rect x="487.59999999999997" y="211.0795206018721" width="20" height="38.9204793981279" fill="#9cc9c4"/><text x="497.59999999999997" y="207.0795206018721" text-anchor="middle" fill="#222">445</text>
+<rect x="511.59999999999997" y="118.41921091767998" width="20" height="131.58078908232002" fill="#0f766e"/><text x="521.5999999999999" y="114.41921091767998" text-anchor="middle" fill="#222">1504</text>
+<text x="509.59999999999997" y="268" text-anchor="middle" fill="#111">120명 · 오류 0.8%</text>
+<rect x="487.59999999999997" y="446.37333333333333" width="20" height="33.626666666666665" fill="#0f766e"/><text x="497.59999999999997" y="442.37333333333333" text-anchor="middle" fill="#222">63</text>
+<rect x="511.59999999999997" y="461.68" width="20" height="18.32" fill="#94a3b8"/><text x="521.5999999999999" y="457.68" text-anchor="middle" fill="#222">34</text>
+<text x="509.59999999999997" y="498" text-anchor="middle" fill="#111">120명</text>
+<rect x="617.1999999999999" y="244.79485609308023" width="20" height="5.20514390691978" fill="#9cc9c4"/><text x="627.1999999999999" y="240.79485609308023" text-anchor="middle" fill="#222">60</text>
+<rect x="641.1999999999999" y="76.08695652173913" width="20" height="173.91304347826087" fill="#0f766e"/><text x="651.1999999999999" y="72.08695652173913" text-anchor="middle" fill="#222">1988</text>
+<text x="639.1999999999999" y="268" text-anchor="middle" fill="#111">240명 · 오류 23.2%</text>
+<rect x="617.1999999999999" y="450.4853333333333" width="20" height="29.51466666666667" fill="#0f766e"/><text x="627.1999999999999" y="446.4853333333333" text-anchor="middle" fill="#222">55</text>
+<rect x="641.1999999999999" y="461.53066666666666" width="20" height="18.469333333333335" fill="#94a3b8"/><text x="651.1999999999999" y="457.53066666666666" text-anchor="middle" fill="#222">35</text>
+<text x="639.1999999999999" y="498" text-anchor="middle" fill="#111">240명</text>
+</svg>
