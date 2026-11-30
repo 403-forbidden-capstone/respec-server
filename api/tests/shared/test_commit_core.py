@@ -150,6 +150,48 @@ def test_requested_enabled_comes_first():
     assert by_type == {"WAKE": True, "PREPARE": False, "DEPARTURE": True, "ARRIVE": True}
 
 
+def test_manual_wake_on_afternoon_appointment_on_unless_within_grace():
+    """오후 일정에 직접 고른 기상(따로 울림, #624): 지금 + 5분 뒤면 켜짐, 그보다 앞이면 요청이 켜도 꺼서 저장 ·
+    지나서 꺼진 기상은 새 시각으로 다시 켬 (11/30 실기기: 13:22에 고른 13:25 기상)"""
+    # 오후 4시 일정 — 계산된 기상이 낮 12시 이후라 자동으로는 기상 없음. 기상을 직접 고르면 그 시각에 따로 울림
+    now = kst(22, 13 * 60 + 22)
+
+    def at16(wake: int, existing_alarms=None):
+        return plan(
+            {"at": kst(22, 960), "manual_times": {"WAKE": kst(22, wake)}},
+            now=now,
+            existing_alarms=existing_alarms or [],
+        )
+
+    def wake_write(p, existing=None, enabled=None):
+        d = diff_alarms(p, existing or [], now=now, enabled=enabled, replace_existing=True)
+        return next(x for x in [*d.insert, *(u["patch"] for u in d.update)] if x["alarm_type"] == "WAKE")
+
+    # 저녁 기상 규칙이 직접 고른 기상을 막지 않음 — 5분 넘게 남았으면 켜짐
+    fresh = at16(13 * 60 + 40)
+    assert fresh.with_wake is False
+    w = wake_write(fresh)
+    assert [hm(w["scheduled_at"]), w["is_enabled"], w["time_source"]] == ["13:40", True, "MANUAL"]
+
+    # 꺼지는 원인은 지난 알림 규칙(8.2.1) — 3분 뒤 · 이미 지난 시각은 요청의 enabled가 켜도 꺼서 저장
+    for minutes in (13 * 60 + 25, 13 * 60 + 10):
+        p = at16(minutes)
+        assert p.check["ok"]
+        wake = next(x for x in p.check["alarms"] if x["kind"] == "WAKE")
+        assert wake.get("disabledReason") == "PASSED", minutes
+        assert wake_write(p, enabled={"WAKE": True})["is_enabled"] is False, minutes
+
+    # 지나서 꺼진 채 저장된 기상(13:25 · 꺼짐) — 요청에 켜기가 없으면 새 시각(13:40)으로 다시 켬, 끈 값을 보내면 꺼진 채
+    saved_off = [
+        row("WAKE", 13 * 60 + 25, is_enabled=False, time_source="MANUAL"),
+        row("PREPARE", 895),
+        row("DEPARTURE", 910),
+        row("ARRIVE", 950),
+    ]
+    assert wake_write(at16(13 * 60 + 40, saved_off), saved_off)["is_enabled"] is True
+    assert wake_write(at16(13 * 60 + 40, saved_off), saved_off, {"WAKE": False})["is_enabled"] is False
+
+
 def test_unchecked_plan_is_not_written():
     """검증을 통과 못 한 계획은 쓰지 않음"""
     with pytest.raises(Exception):  # noqa: B017 — 원본도 assert.throws(fn) 그대로 (Error 종류 안 봄)
