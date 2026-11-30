@@ -264,7 +264,9 @@ async def _notify_one(
             **({"groupId": req["groupId"]} if req.get("groupId") else {}),
             **({"senderName": name} if name else {}),
         }
-        messages = [{"to": r["token"], "title": "", "body": "", "silent": True, "data": wake_data} for r in rows]
+        messages = [
+            {"to": r["token"], "title": "", "body": "", "silent": True, "data": wake_data} for r in rows
+        ]
     else:
         copy = compose_copy(
             kind,
