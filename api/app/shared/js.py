@@ -1,11 +1,12 @@
 """JS와 Python의 계산 차이를 한 곳에 모은 도우미 — 본 레포 Edge(TypeScript) 코드를 1:1로 옮기는 모든 모듈이 import해서 씀.
 
 맞춘 곳: Math.round(.5는 +∞ 쪽) · Math.floor/ceil(무한 · NaN 그대로) · Date(epoch 밀리초, 소수는 0 쪽으로 버림) ·
-Date.UTC(월 · 일 넘침 허용, 연도 0~99는 1900년대) · Date.parse(오프셋 · Z, 밀리초 아래 버림) · toISOString(밀리초 3자리 Z) ·
+Date.UTC(월 · 일 넘침 허용, 연도 0~99는 1900년대) · Date.parse(오프셋 · Z, 밀리초 아래 버림, 그 달에 없는 29~31일은 다음 달로) · toISOString(밀리초 3자리 Z) ·
 `%`(음수는 나눠지는 수의 부호) · Number()(공백 · 빈 글자 0 · 16진수 · Infinity).
 시각은 전부 UTC aware `datetime` 또는 epoch 밀리초 int. naive datetime은 오류로 막음.
 """
 
+import calendar
 import json as _json
 import math
 import re
@@ -212,20 +213,27 @@ def to_iso(dt: datetime) -> str:
 
 
 _HOUR_24 = re.compile(r"T24:00(?::00(?:\.0+)?)?(?=Z|[+-][0-9]{2}:?[0-9]{2}|\Z)")
+_DATE_HEAD = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})(?=T|\Z)")
 
 
 def parse_iso(s: str) -> datetime:
     """Date.parse / new Date(s) — 오프셋 · Z 처리, 오프셋이 없으면 UTC로 읽음. 결과는 밀리초 단위 UTC aware.
     읽을 수 없으면 ValueError (JS는 Invalid Date)."""
     text = s.strip()
-    next_day = False
+    later = timedelta(0)  # 글자에서 덜어 내고 나중에 더하는 날 수
     if _HOUR_24.search(text):  # JS는 24:00을 다음 날 0시로 받음
         text = _HOUR_24.sub("T00:00", text, count=1)
-        next_day = True
+        later += timedelta(days=1)
+    if head := _DATE_HEAD.match(text):  # JS는 일이 31까지면 그 달에 없는 날도 받아 넘겨 셈 (02-30 → 03-02)
+        year, month, day = int(head[1]), int(head[2]), int(head[3])
+        if year >= 1 and 1 <= month <= 12:
+            last = calendar.monthrange(year, month)[1]
+            if last < day <= 31:
+                text = f"{head[1]}-{head[2]}-{last:02d}{text[head.end() :]}"
+                later += timedelta(days=day - last)
     dt = datetime.fromisoformat(text)
     dt = dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
-    dt = dt.replace(microsecond=dt.microsecond // 1000 * 1000)
-    return dt + timedelta(days=1) if next_day else dt
+    return dt.replace(microsecond=dt.microsecond // 1000 * 1000) + later
 
 
 # ---------------------------------------------------------------------------

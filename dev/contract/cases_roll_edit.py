@@ -564,6 +564,13 @@ def edit_cases() -> list[Case]:
         ),
         Case("edit/인증 · 토큰 없음(401)", "appointment-edit", None, dele(), setup=single()),
         Case(
+            "edit/날짜 · 그 달에 없는 날로 옮기면 다음 달로 저장",
+            "appointment-edit",
+            "A",
+            upd({"appointment_at": "2027-02-30T10:00:00+09:00"}, confirmed=True),
+            setup=single(),
+        ),
+        Case(
             "edit/동시 수정 · 같은 판이면 저장",
             "appointment-edit",
             "A",
