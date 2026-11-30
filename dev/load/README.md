@@ -51,7 +51,7 @@ docker compose -f dev/load/compose.load.yml -f dev/load/compose.ml.yml down
 ```
 
 - api가 부르는 `prepare-ml`은 지연을 끼우는 중계(`ml_relay.py`)이고 그 뒤에 진짜 예측 이미지. 중계 컨테이너를 멈추는 것이 "죽음"
-- 대본이 로컬 DB의 예측 설정(`server_settings`)과 시험 계정 20개의 검증 프로필을 켰다가 끝나면 끔
+- 대본이 로컬 DB에 예측 설정(`server_settings`)을 켜고 시험 계정 20개의 검증 프로필을 넣음. 끝나면 설정만 끄고 프로필 행은 로컬 DB에 남음
 - 모델 파일이 없으면 본 레포 `services/prepare-ml/make_test_models.py`로 가짜 모델을 만들어 길만 확인할 수 있음(값 · 속도는 의미 없음)
 
 ## 가정 (결과를 읽을 때)

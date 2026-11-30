@@ -303,12 +303,12 @@ def test_예측은_줄_대기까지_합쳐_시간_제한_안(monkeypatch):
 
 
 def test_예측_줄에서_기다린_호출은_남은_시간만_받음(monkeypatch):
-    predict_budget(monkeypatch, 1.0)
+    predict_budget(monkeypatch, 2.0)
     received: list[float] = []
 
     async def slow(request: httpx.Request) -> httpx.Response:
         received.append(request.extensions["timeout"]["read"])
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(0.1)
         return httpx.Response(200, json={"model": "c1_mae", "minutes": 71, "prediction_type": "point"})
 
     async def go():
@@ -316,8 +316,8 @@ def test_예측_줄에서_기다린_호출은_남은_시간만_받음(monkeypatc
             return await asyncio.gather(*(request_ml_prediction(client, *C1) for _ in range(3)))
 
     assert run(go()) == [{"model": "c1_mae", "minutes": 71}] * 3
-    assert received[0] > 0.98 and received[1] > 0.98
-    assert 0.75 < received[2] < 0.97  # 앞 두 건(0.05초)을 기다린 만큼 줄어듦
+    assert received[0] > 1.95 and received[1] > 1.95
+    assert 1.55 < received[2] < 1.95  # 앞 두 건(0.1초)을 기다린 만큼 줄어듦
 
 
 def test_예측_요청_마감이_더_짧으면_그_시간():

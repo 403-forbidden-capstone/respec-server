@@ -83,8 +83,10 @@ assert_eq "다른 판 이름도 정책 통과" 0 "$rc"
 for evil in '..' '../..' 'a/../..' '.hidden' 'a/b'; do
   printf 'ML_TAG=sha-def5678\nML_MODEL=%s\n' "$evil" >"$T/versions.env"
   rc=0
-  policy >/dev/null 2>&1 || rc=$?
+  res=$(policy 2>&1) || rc=$?
   assert_eq "ML_MODEL=$evil → 거부" 1 "$rc"
+  assert_contains "  └ 정책 위반 문구: $evil" "$res" "compose 정책 위반:"
+  assert_not_contains "  └ compose 가 깨진 게 아니라 정책이 잡음: $evil" "$res" "JSON 으로 읽지 못함"
 done
 printf 'ML_TAG=none\n' >"$T/versions.env"
 
