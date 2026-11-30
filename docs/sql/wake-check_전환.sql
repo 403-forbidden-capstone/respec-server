@@ -21,7 +21,7 @@ limit 80;
 -- update public.server_routes set mode = 'server' where kind = 'job' and name = 'wake-check' and mode = 'shadow' returning name, mode, updated_at;
 
 
--- ④ 넘긴 뒤 10분 안 — last_success_at이 새로 찍히고, Edge 응답의 새 줄은 안 쌓여야 함(pg_cron이 건너뜀. 넘긴 직후의 한 줄은 있을 수 있음)
+-- ④ 넘긴 뒤 10분 안 — last_success_at이 새로 찍히고, Edge 응답의 새 줄은 안 쌓여야 함(pg_cron이 건너뜀. 첫 정시의 한 줄은 정상)
 select job_name, alive_at, last_success_at, now() - last_success_at as since_success from public.server_heartbeat where job_name = 'wake-check';
 select created, status_code, left(content::text, 120) as content from net._http_response where content::text like '{"checked"%' order by created desc limit 3;
 

@@ -264,7 +264,7 @@ select jobid, jobname, username, schedule, command, active from cron.job order b
 update public.server_routes set mode = 'server' where kind = 'job' and name = 'wake-check';
 ```
 
-넘긴 뒤 10분 안: 서버 로그에 `server job=wake-check boundary=…` 줄, `server_heartbeat`의 `last_success_at` 갱신, `net._http_response`에 wake-check 새 줄이 안 쌓임(pg_cron이 건너뜀).
+넘긴 뒤 10분 안: 서버 로그에 `server job=wake-check boundary=…` 줄, `server_heartbeat`의 `last_success_at` 갱신, `net._http_response`에 wake-check 새 줄은 첫 정시의 한 줄뿐이고(서버 성공 기록이 아직 없어 pg_cron도 부름) 그 뒤로 안 쌓임.
 
 ## 7. 데모 전날 점검표
 
