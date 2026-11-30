@@ -1,0 +1,44 @@
+# 부하 · 장애 시험용 compose — 운영(deploy/compose.yml)과 같은 이미지 · 메모리 상한, t4g.small의 vCPU 2개를 흉내(두 컨테이너가 코어 0 · 1을 같이 씀)
+# 카카오 · Expo는 fakes.py의 가짜. DB(로컬 격리 Supabase)는 LOAD_SUPABASE_PORT가 정함: 기본 = fakes.py의 중계(장애 연습),
+# 부하 시험 = 격리 스택 API 포트에 바로(중계가 몰리면 서버 한계가 아닌 DB 연결 실패가 생김). 사용법은 README.md
+name: respec-server-load
+
+x-server: &server
+  image: ${LOAD_IMAGE:-respec-api:load}
+  init: true
+  env_file:
+    - ../.stack/api.env
+    - ../.stack/load.env
+  environment:
+    SUPABASE_URL: http://host.docker.internal:${LOAD_SUPABASE_PORT:-28390}
+    SUPABASE_JWKS_URL: http://host.docker.internal:${LOAD_SUPABASE_PORT:-28390}/auth/v1/.well-known/jwks.json
+    LOAD_FAKE_BASE: http://host.docker.internal:${LOAD_FAKE_PORT:-28399}
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  volumes:
+    - ./:/load:ro
+  cpuset: "0,1"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  stop_grace_period: 30s
+
+services:
+  api:
+    <<: *server
+    command: ["python", "/load/launch.py", "api"]
+    ports:
+      - "127.0.0.1:${LOAD_API_PORT:-28300}:8000"
+    mem_limit: 300m
+    healthcheck: # 운영과 같음 — 15초마다 컨테이너 안에서 파이썬 하나가 더 뜸(메모리 · CPU에 들어감)
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  scheduler:
+    <<: *server
+    command: ["python", "/load/launch.py", "scheduler"]
+    mem_limit: 256m
