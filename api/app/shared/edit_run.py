@@ -39,11 +39,12 @@ from .edit import (
     editor_verdict,
     later_rows_to_delete,
     needs_confirm,
+    same_version,
     scope_effect,
     wake_action,
     wakes_of_rows,
 )
-from .edit_apply import EditBatch, PlannedWrite, ResponseLost
+from .edit_apply import EditBatch, PlannedWrite, ResponseLost, edit_conflict
 from .edit_request import EditRequest
 from .js import from_ms, ms, parse_iso, to_iso
 from .notify import NotifyOptions, plan_group_push, send_group_push
@@ -101,7 +102,9 @@ EditResponse = dict[str, Any]
 # 읽기 도우미
 # ---------------------------------------------------------------------------
 
-APPOINTMENT_COLUMNS = f"{SERIES_APPOINTMENT_COLUMNS}, exception_kind"
+APPOINTMENT_COLUMNS = (
+    f"{SERIES_APPOINTMENT_COLUMNS}, exception_kind, updated_at"  # updated_at = 약속의 판 (2-12)
+)
 PARTICIPANT_COLUMNS = "participant_id, appointment_id, user_id, origin_name, origin_lat, origin_lng, transport_type, est_travel_minutes, travel_source, prepare_minutes, prepare_value_source, buffer_minutes, prepare_advance_minutes, wake_detached"
 
 # Target = { appointment, participant, alarms } · DayRow = { appointment, participant, alarms } (모두 dict)
@@ -1068,8 +1071,12 @@ async def update_appointment(ctx: EditCtx, req: EditRequest) -> EditResponse:
         "alarms": [summarize(a) for a in alarms],
         "deleted_appointment_ids": [],
     }
+    expected = req.get("expected_updated_at")
     if not patched["any"] and effect["rule"]["kind"] == "KEEP":
         return result  # 바뀐 것이 없음 — 같은 요청을 두 번 보내면 두 번째가 여기
+    # 화면에 보여 준 판(expected_updated_at) 뒤에 고쳐진 약속은 덮지 않음 (2-12). 위의 "바뀐 것이 없음"(다시 보내기)은 판이 달라도 성공
+    if expected is not None and not same_version(expected, row["updated_at"]):
+        raise edit_conflict()
 
     tz = await env.tz()
     old_at = _at(row["appointment_at"])
@@ -1223,9 +1230,7 @@ async def update_appointment(ctx: EditCtx, req: EditRequest) -> EditResponse:
             ctx.user_id,
             action="UPDATE",
             appointment_id=row["appointment_id"],
-            expect={"appointment_at": row["appointment_at"], "dest_name": row["dest_name"]}
-            if group
-            else None,
+            expect={"updated_at": row.get("updated_at")},
             delete_ids=later_ids,
             clear_rule=clear_rule,
             patch=row_patch,

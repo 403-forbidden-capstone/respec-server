@@ -1,6 +1,7 @@
 """본 레포 supabase/functions/_shared/edit-apply.ts의 서버판 — appointment-edit의 쓰기: 바꿀 것을 모아 두었다가 DB 함수 appointment_edit_apply 한 번으로 씀 (완결점 2-11)
 
 함수 안이 한 트랜잭션이라 어디서 실패해도 아무것도 안 바뀜. 함수 모양 · 오류는 본 레포 마이그레이션 20261129230000_appointment_edit_apply.sql (Edge와 같은 함수).
+동시 수정 보호(2-12)는 20261130121000_appointment_edit_version.sql — 그 마이그레이션이 운영에 들어간 뒤에 배포해야 함.
 쓰기 전에 "쓴 뒤 모습"을 알아야 하는 계산(7.1.3 기상 재판정)은 add()가 돌려주는 planned를 씀.
 쓴 뒤 응답 · 폰 예약에 쓸 알람 행은 함수가 돌려준 값(DB 기본값 · 시각 모양 그대로)으로 만듦 — result()
 
@@ -48,6 +49,11 @@ class ResponseLost(AppError):
         super().__init__("INTERNAL", "데이터를 처리하지 못했어요. 잠시 후 다시 시도해 주세요")
 
 
+def edit_conflict() -> AppError:
+    """읽은 뒤 다른 곳에서 바뀜 (약속 · 알람 · 참여자) — 앱은 새로 읽고 다시 하게 안내"""
+    return AppError("CONFLICT", "다른 곳에서 먼저 바뀌었어요. 새로 불러온 뒤 다시 해 주세요")
+
+
 def _touched_ids(write: dict[str, Any]) -> set[str]:
     return {u["alarm_id"] for u in write["alarm_updates"]} | set(write["alarm_removes"])
 
@@ -78,18 +84,29 @@ class EditBatch:
         update = list(diff.update) if diff is not None else []
         insert = list(diff.insert) if diff is not None else []
         remove = list(diff.remove) if diff is not None else []
+        before = list(existing)
+        by_id = {a["alarm_id"]: a for a in before}
+        # 이 호출에서 처음 고치는 알람에만 읽을 때의 켜짐 · 시각을 실음 — 앞 항목이 고치거나 만든 알람의 existing은 DB에서 읽은 값이 아니라 계산한 모습
+        written = {
+            x["alarm_id"] for w, _ in self._entries for x in (*w["alarm_updates"], *w["alarm_inserts"])
+        }
+
+        def with_expect(u: dict[str, Any]) -> dict[str, Any]:
+            old = by_id.get(u["alarm_id"])
+            if old is None or u["alarm_id"] in written:
+                return u
+            return {**u, "expect": {"is_enabled": old["is_enabled"], "scheduled_at": old["scheduled_at"]}}
+
         write: dict[str, Any] = {
             "user_id": user_id,
             "participant_id": participant_id,
             "fields": fields,
-            "alarm_updates": update,
+            "alarm_updates": [with_expect(u) for u in update],
             "alarm_inserts": [{**w, "alarm_id": self._new_id()} for w in insert],
             "alarm_removes": remove,
         }
         index = len(self._entries)
-        before = list(existing)
         self._entries.append((write, before))
-        by_id = {a["alarm_id"]: a for a in before}
         touched = _touched_ids(write)
         planned = [
             *[{**by_id[u["alarm_id"]], **u["patch"]} for u in update],
@@ -182,7 +199,7 @@ def _apply_fail(error: dict[str, Any]) -> None:
     code = error.get("code")
     message = str(error.get("message") or "")
     if code == "P0001" and "EDIT_CONFLICT" in message:
-        raise AppError("CONFLICT", "다른 그룹원이 방금 이 약속을 고쳤어요. 새로 불러온 뒤 다시 해 주세요")
+        raise edit_conflict()
     if code == "P0001" and "EDIT_FORBIDDEN" in message:
         raise AppError("FORBIDDEN", "이 약속은 지울 수 없어요")
     if code == "P0002":

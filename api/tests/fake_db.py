@@ -21,6 +21,7 @@ TS와 이름이 달라진 곳: failOn → fail_on(dict {"table", "op"}의 목록
 """
 
 import copy
+import itertools
 import json
 import re
 from collections.abc import Callable, Generator
@@ -1050,6 +1051,9 @@ def roll_due_series(db: FakeDb, args: dict[str, Any]) -> list[Row]:
     return [{k: v for k, v in d.items() if k != "due_at"} for d in due[:limit]]
 
 
+_EDIT_VERSION = itertools.count(1)
+
+
 def _edit_apply(db: FakeDb, a: dict[str, Any]) -> dict[str, Any]:
     a = json.loads(json.dumps(a))  # JSON으로 건너가는 것처럼 — 부른 쪽의 객체를 표에 그대로 담지 않음
     action, uid, target_id = a["p_action"], a["p_user_id"], a["p_appointment_id"]
@@ -1060,10 +1064,9 @@ def _edit_apply(db: FakeDb, a: dict[str, Any]) -> dict[str, Any]:
         raise RpcError("P0002", "appointment_edit_apply: 약속을 못 찾음")
     series_id = found.get("series_id")
     expect = a.get("p_expect")
-    if expect and (
-        parse_iso(expect["appointment_at"]) != parse_iso(found["appointment_at"])
-        or expect["dest_name"] != found.get("dest_name")
-    ):
+    if expect and expect.get("updated_at") != found.get(
+        "updated_at"
+    ):  # 시험 행에 updated_at이 없으면 둘 다 None
         raise RpcError("P0001", "EDIT_CONFLICT")
 
     if a["p_delete_ids"]:
@@ -1080,11 +1083,23 @@ def _edit_apply(db: FakeDb, a: dict[str, Any]) -> dict[str, Any]:
     written: list[list[Row]] = []
     for entry in a["p_participants"]:
         pid, owner = entry["participant_id"], entry["user_id"]
+        other = (
+            found.get("group_id") is not None and owner != uid
+        )  # 공동 약속의 다른 참여자 — 빠졌거나 그룹을 나갔으면 EDIT_CONFLICT
         if not any(
             r.get("participant_id") == pid and r.get("user_id") == owner
             for r in db.rows("appointment_participants")
         ):
+            if other:
+                raise RpcError("P0001", "EDIT_CONFLICT")
             raise RpcError("P0002", "appointment_edit_apply: 참여 조건을 못 찾음")
+        if other and not any(
+            m.get("group_id") == found["group_id"]
+            and m.get("user_id") == owner
+            and m.get("invite_status") == "JOINED"
+            for m in db.rows("group_members")
+        ):
+            raise RpcError("P0001", "EDIT_CONFLICT")
         if entry["fields"] is not None:
             _ok(
                 db.from_("appointment_participants")
@@ -1095,6 +1110,14 @@ def _edit_apply(db: FakeDb, a: dict[str, Any]) -> dict[str, Any]:
             )
         rows: list[Row] = []
         for u in entry["alarm_updates"]:
+            if "expect" in u:
+                now = next((r for r in db.rows("alarms") if r.get("alarm_id") == u["alarm_id"]), None)
+                if (
+                    now is None
+                    or now.get("is_enabled") != u["expect"]["is_enabled"]
+                    or parse_iso(now["scheduled_at"]) != parse_iso(u["expect"]["scheduled_at"])
+                ):
+                    raise RpcError("P0001", "EDIT_CONFLICT")
             changed = _ok(
                 db.from_("alarms")
                 .update(u["patch"])
@@ -1127,10 +1150,13 @@ def _edit_apply(db: FakeDb, a: dict[str, Any]) -> dict[str, Any]:
             )
         written.append(rows)
 
+    stamp = {
+        "updated_at": f"2031-01-01T00:00:00.{next(_EDIT_VERSION):06d}+00:00"
+    }  # 트리거 set_updated_at 흉내
     if a["p_clear_rule"]:
         _ok(
             db.from_("appointments")
-            .update({"recurrence_rule": None})
+            .update({"recurrence_rule": None, **stamp})
             .eq("creator_id", uid)
             .eq("series_id", series_id)
             .not_("recurrence_rule", "is", None)
@@ -1138,7 +1164,11 @@ def _edit_apply(db: FakeDb, a: dict[str, Any]) -> dict[str, Any]:
         )
     if a["p_patch"] is not None:
         changed = _ok(
-            db.from_("appointments").update(a["p_patch"]).eq("appointment_id", target_id).select()._run()
+            db.from_("appointments")
+            .update({**a["p_patch"], **stamp})
+            .eq("appointment_id", target_id)
+            .select()
+            ._run()
         )
         if len(changed) != 1:
             raise RpcError("P0002", "appointment_edit_apply: 약속을 못 찾음")

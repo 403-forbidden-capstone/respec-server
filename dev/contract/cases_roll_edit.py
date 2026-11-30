@@ -225,6 +225,13 @@ create or replace function public.contract_fail() returns trigger language plpgs
 drop trigger if exists contract_fail on public.roll_attempts;
 create trigger contract_fail before delete on public.roll_attempts for each row execute function public.contract_fail();
 """
+# 2-12 동시 수정 보호: 약속의 판(updated_at)을 정해진 값으로 (고칠 때 트리거가 덮으므로 잠깐 끔)
+VERSION = "2026-01-01T00:00:00.123456+00:00"
+PIN_VERSION = (
+    "alter table public.appointments disable trigger set_updated_at; "
+    f"update public.appointments set updated_at = '{VERSION}'; "
+    "alter table public.appointments enable trigger set_updated_at;"
+)
 DROP_FAIL = "drop trigger if exists contract_fail on public.appointments; drop trigger if exists contract_fail on public.roll_attempts; drop function if exists public.contract_fail();"
 
 
@@ -556,6 +563,50 @@ def edit_cases() -> list[Case]:
             {"action": "DELETE", "appointment_id": "abc"},
         ),
         Case("edit/인증 · 토큰 없음(401)", "appointment-edit", None, dele(), setup=single()),
+        Case(
+            "edit/동시 수정 · 같은 판이면 저장",
+            "appointment-edit",
+            "A",
+            upd({"title": "새 제목"}, expected_updated_at=VERSION),
+            setup=single() + PIN_VERSION,
+        ),
+        Case(
+            "edit/동시 수정 · 같은 순간을 +09:00 글자로 보내도 저장",
+            "appointment-edit",
+            "A",
+            upd({"title": "새 제목"}, expected_updated_at="2026-01-01T09:00:00.123456+09:00"),
+            setup=single() + PIN_VERSION,
+        ),
+        Case(
+            "edit/동시 수정 · 1마이크로초 옛 판이면 409(아무것도 안 바뀜)",
+            "appointment-edit",
+            "A",
+            upd({"appointment_at": at(3, 11)}, confirmed=True, expected_updated_at=VERSION[:-7] + "5+00:00"),
+            setup=single() + PIN_VERSION,
+        ),
+        Case(
+            "edit/동시 수정 · 두 기기: 앞 것은 저장, 같은 판을 든 뒤 것은 409",
+            "appointment-edit",
+            "A",
+            upd({"title": "첫 기기"}, expected_updated_at=VERSION),
+            setup=single() + PIN_VERSION,
+            then=[("appointment-edit", "A", upd({"title": "둘째 기기"}, expected_updated_at=VERSION))],
+        ),
+        Case(
+            "edit/동시 수정 · 같은 요청을 다시 보내면(바뀔 것 없음) 옛 판이어도 200",
+            "appointment-edit",
+            "A",
+            upd({"title": "새 제목"}, expected_updated_at=VERSION),
+            setup=single() + PIN_VERSION,
+            then=[("appointment-edit", "A", upd({"title": "새 제목"}, expected_updated_at=VERSION))],
+        ),
+        Case(
+            "edit/동시 수정 · 판이 시각 글자가 아님(400)",
+            "appointment-edit",
+            "A",
+            upd({"title": "x"}, expected_updated_at="어제"),
+            setup=single(),
+        ),
         Case(
             "edit/원자성 · 이후 모두 고치기의 마지막 약속 행 쓰기 실패(500, 뒤 회차 · 알람 그대로)",
             "appointment-edit",

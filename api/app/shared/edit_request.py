@@ -5,20 +5,21 @@
 앱 AppointmentPatch(title · at · place · placeLat · placeLng · importance · repeatDays)는 4c(realEdit.ts)가 옮겨 담음:
 at → appointment_at, place · placeLat · placeLng → destination, repeatDays → repeatToRrule(…) = recurrence_rule
 
-  { action: 'UPDATE', appointment_id, scope?, patch: { title?, appointment_at?, destination?: { name, lat?, lng? }, importance?, recurrence_rule? (null = 반복 끔) }, confirmed? }
+  { action: 'UPDATE', appointment_id, scope?, patch: { title?, appointment_at?, destination?: { name, lat?, lng? }, importance?, recurrence_rule? (null = 반복 끔) }, confirmed?, expected_updated_at? }
   { action: 'DELETE', appointment_id, scope? }
   { action: 'RESTORE', appointment_id }     이미 지운 뒤의 되돌리기 (이번만 지운 회차만 — edit_run.py)
   { action: 'LEAVE', appointment_id }       공동 약속에서 나만 빠지기
   scope: 'this' | 'following' (앱 EditScope와 같은 글자, 안 보내면 'this'). 반복이 아니면 둘 다 그 일정 하나
+  expected_updated_at: 화면에 보여 준 약속의 appointments.updated_at(DB가 준 글자 그대로). 그 뒤에 약속이 고쳐졌으면 저장하지 않고 CONFLICT (2-12). 안 보내면 서버가 읽고 쓰는 사이만 막음
   confirmed: 확인 시트에서 "바꾸기"를 눌렀거나 되돌리기처럼 확인 없이 바로 저장 (앱 UpdateOptions.confirmed) — 아니면 늦춰지는 알람이 있을 때 저장하지 않고 needs_confirm으로 돌려줌
 
-값 모양(TS의 camelCase 객체 → dict, 키는 snake_case): { action, appointment_id, scope, patch, confirmed }.
+값 모양(TS의 camelCase 객체 → dict, 키는 snake_case): { action, appointment_id, scope, patch, confirmed, expected_updated_at(보냈을 때만) }.
 patch는 안 넣은 칸의 키가 없음(TS의 undefined), recurrence_rule만 None = 반복 끔 (edit.py AppointmentPatch).
 """
 
 from typing import Any
 
-from ..core.read import Reader
+from ..core.read import Reader, parse_iso
 from .draft import IMPORTANCES, UNSET, read_recurrence
 from .edit import EDIT_SCOPES, AppointmentPatch
 
@@ -41,6 +42,16 @@ def _read_destination(parent: Reader) -> dict[str, Any] | None:
     if not name:
         return None
     return {"name": name, **({"lat": lat, "lng": lng} if lat is not None and lng is not None else {})}
+
+
+def _read_version(r: Reader) -> str | None:
+    """글자 그대로 둠 — datetime으로 바꾸면 마이크로초가 잘림"""
+    value = r.string("expected_updated_at", max=40)
+    if value is not None and parse_iso(value) is None:
+        r.problem_at(
+            "expected_updated_at", "시각은 오프셋이 있는 ISO 8601이어야 해요 (예: 2026-10-20T10:00:00+09:00)"
+        )
+    return value
 
 
 def _read_patch(r: Reader) -> AppointmentPatch:
@@ -73,12 +84,16 @@ def read_edit_request(r: Reader) -> EditRequest:
     # 이 함수는 읽기만 하고, 필수 값이 없으면 부르는 쪽(r.finish())에서 던짐. 아래 id는 그때 안 쓰이는 자리표시
     id_ = appointment_id or ""
     if action == "UPDATE":
+        patch = _read_patch(r)
+        confirmed = r.bool("confirmed") or False
+        expected = _read_version(r)
         return {
             "action": action,
             "appointment_id": id_,
             "scope": scope,
-            "patch": _read_patch(r),
-            "confirmed": r.bool("confirmed") or False,
+            "patch": patch,
+            "confirmed": confirmed,
+            **({"expected_updated_at": expected} if expected is not None else {}),
         }
     if action == "DELETE":
         return {"action": action, "appointment_id": id_, "scope": scope}

@@ -2,7 +2,7 @@
 
 **이 PC의 격리 스택에서만 돎.** 진짜 카카오 · Expo · 운영 DB는 안 부르고, 스크립트는 로컬 주소(127.0.0.1 · localhost)만 받음.
 
-로컬 Supabase는 마이그레이션 기본값 때문에 `start` 직후부터 **운영 서버 `/health`를 1분마다 GET**함(자동 넘김 관찰). 아래 4번 `prepare`가 끄고 주소를 비움 — 부하 시험 없이 스택만 쓸 때도 `update public.server_health set enabled = false, probe_url = null;`.
+본 레포 마이그레이션 `20261130113000` 전의 코드로 만든 로컬 DB는 `start` 직후부터 **운영 서버 `/health`를 1분마다 GET**함(자동 넘김 관찰). 그 뒤 코드로 만든 DB는 확인 주소가 비어 있음. 아래 4번 `prepare`는 어느 쪽이든 끄고 비움 — 옛 DB를 부하 시험 없이 쓸 때는 `update public.server_health set enabled = false, probe_url = null;`.
 
 ```text
 가상 사용자(load.py) → api 컨테이너(상한 300MiB) → 로컬 격리 Supabase  (부하 시험: 바로 / 장애 연습: fakes.py의 DB 중계를 거쳐)

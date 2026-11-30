@@ -6,12 +6,13 @@
 """
 
 import asyncio
+import copy
 import functools
 import json
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -22,6 +23,7 @@ from app.core.errors import AppError
 from app.core.read import Reader
 from app.kakao import KakaoError
 from app.shared.commit import CommitCtx, commit_place_pending, persist_appointment
+from app.shared.edit import same_version
 from app.shared.edit_run import (
     SYNC_CONCURRENCY,
     EditCtx,
@@ -2078,7 +2080,9 @@ async def test_619_두_그룹원이_동시에_고치면_늦게_쓴_쪽은_confli
     ctx = ctx_for(env, B, kakao=fake_kakao().lookup, push=spy.push)
 
     def other_edit(_args) -> None:  # B가 읽은 뒤 · 쓰기 전에 A가 10:00으로 고침
-        row(env.db, id_)["appointment_at"] = iso("2026-10-29T10:00")
+        row(env.db, id_).update(
+            appointment_at=iso("2026-10-29T10:00"), updated_at=iso("2026-10-26T10:00")
+        )  # 트리거가 판을 바꿈
 
     racing = replace(ctx, service=_WrappedRpc(ctx.service, before=other_edit))
     before = _state_of(env.db)
@@ -2097,7 +2101,7 @@ async def test_619_참여자_여럿을_쓰다가_마지막_사람에서_실패�
     before = _state_of(env.db)
     ctx = ctx_for(env, B, kakao=fake_kakao().lookup, push=push_spy().push)
 
-    def break_last(args) -> None:  # 앞 두 사람을 쓴 뒤에 실패
+    def break_last(args) -> None:  # 앞 두 사람을 쓴 뒤에 실패 (읽었던 알람이 없어진 것 — 2-12)
         entries = args["p_participants"]
         assert sorted(e["user_id"] for e in entries) == sorted([A, B, "u-c"])
         entries[-1]["alarm_updates"][0]["alarm_id"] = "al-없음"
@@ -2105,7 +2109,7 @@ async def test_619_참여자_여럿을_쓰다가_마지막_사람에서_실패�
     broken = replace(ctx, service=_WrappedRpc(ctx.service, before=break_last))
     await expect_http(
         lambda: update_appointment(broken, upd(id_, {"at": kst("2026-10-29T08:30")}, "this", True)),
-        "NOT_FOUND",
+        "CONFLICT",
     )
     assert _state_of(env.db) == before
 
@@ -2992,3 +2996,128 @@ async def test_10_23_주인이_직접_고른_manual은_약속_시각이_바뀌�
         ctx_for(env, A), upd(thu["appointment_id"], {"at": kst("2026-10-29T09:30")}, "this", True)
     )
     assert [wake["scheduled_at"], wake["time_source"]] == [own, "MANUAL"]
+
+
+# ===========================================================================
+# 동시 수정 보호 (완결점 2-12) — 본 레포 edit-run.test.ts와 같은 경우
+# ===========================================================================
+
+V0 = "2026-10-26T00:00:00.123456+00:00"
+
+
+def _race_once(ctx, meanwhile):
+    """서버가 다 읽고 쓰기 직전에 meanwhile이 한 번 끼어듦 (다른 기기 · 다른 참여자)"""
+    done: list[bool] = []
+
+    def before(_args) -> None:
+        if not done:
+            done.append(True)
+            meanwhile()
+
+    return replace(ctx, service=_WrappedRpc(ctx.service, before=before))
+
+
+@async_test
+async def test_212_두_기기가_같은_판을_보고_고치면_뒤_요청은_conflict():
+    """먼저 고친 값 그대로, 새 판으로 다시 보내면 저장. 같은 요청을 다시 보내는 것(바뀔 것 없음)은 성공"""
+    env = setup()
+    id_ = await seed(env, A, slot())
+    row(env.db, id_)["updated_at"] = V0
+    first = {**upd(id_, {"title": "첫 기기"}, "this", True), "expected_updated_at": V0}
+    assert (await update_appointment(ctx_for(env, A), first))["saved"]
+    after = _state_of(env.db)
+    second = upd(id_, {"at": kst("2026-10-27T10:00")}, "this", True)
+    await expect_http(
+        lambda: update_appointment(
+            ctx_for(env, A, kakao=fake_kakao().lookup), {**second, "expected_updated_at": V0}
+        ),
+        "CONFLICT",
+    )
+    assert _state_of(env.db) == after
+    assert (await update_appointment(ctx_for(env, A), first))["saved"]  # 답을 못 받아 다시 보냄
+    fresh = row(env.db, id_)["updated_at"]
+    assert fresh != V0
+    again = await update_appointment(
+        ctx_for(env, A, kakao=fake_kakao().lookup), {**second, "expected_updated_at": fresh}
+    )
+    assert again["saved"]
+    assert hm(row(env.db, id_)["appointment_at"]) == "10:00"
+
+
+@async_test
+async def test_212_읽고_쓰는_사이에_개인_약속이_고쳐지면_conflict():
+    env = setup()
+    id_ = await seed(env, A, slot())
+    row(env.db, id_)["updated_at"] = V0
+    alarms = copy.deepcopy(alarms_of(env.db, id_))
+
+    def other_device() -> None:
+        row(env.db, id_).update(title="다른 기기", updated_at="2026-10-26T00:00:00.123457+00:00")
+
+    ctx = _race_once(ctx_for(env, A), other_device)
+    await expect_http(
+        lambda: update_appointment(ctx, upd(id_, {"at": kst("2026-10-27T08:30")}, "this", True)), "CONFLICT"
+    )
+    assert row(env.db, id_)["title"] == "다른 기기"
+    assert alarms_of(env.db, id_) == alarms
+
+
+@async_test
+async def test_212_계산하는_동안_다른_참여자가_끈_알람은_다시_켜지_않음():
+    env, id_ = await group_case([A, B])
+    spy = push_spy()
+    ctx = ctx_for(env, A, kakao=fake_kakao().lookup, push=spy.push)
+
+    def wake() -> dict[str, Any]:
+        return next(a for a in alarms_of(env.db, id_, B) if a["alarm_type"] == "WAKE")
+
+    request = upd(id_, {"at": kst("2026-10-29T08:30")}, "this", True)
+    racing = _race_once(ctx, lambda: wake().update(is_enabled=False))
+    await expect_http(lambda: update_appointment(racing, request), "CONFLICT")
+    assert wake()["is_enabled"] is False
+    assert hm(row(env.db, id_)["appointment_at"]) == "09:00"
+    assert len(spy.sent) == 0
+    before = parse_iso(wake()["scheduled_at"])
+    assert (await update_appointment(ctx, request))["saved"]
+    assert wake()["is_enabled"] is False
+    assert parse_iso(wake()["scheduled_at"]) == before - timedelta(minutes=30)
+
+
+async def _left_while_calculating(how: str) -> None:
+    env, id_ = await group_case([A, B, "u-c"])
+    ctx = ctx_for(env, A, kakao=fake_kakao().lookup, push=push_spy().push)
+    request = upd(id_, {"at": kst("2026-10-29T08:30")}, "this", True)
+
+    def leave_now() -> None:
+        if how == "약속에서_빠짐":
+            env.db.tables["appointment_participants"] = [
+                p for p in env.db.rows("appointment_participants") if p["user_id"] != "u-c"
+            ]
+        else:  # 참여 행은 남음
+            next(m for m in env.db.rows("group_members") if m["user_id"] == "u-c")["invite_status"] = "LEFT"
+
+    mine = copy.deepcopy(alarms_of(env.db, id_, A))
+    racing = _race_once(ctx, leave_now)
+    await expect_http(lambda: update_appointment(racing, request), "CONFLICT")
+    assert hm(row(env.db, id_)["appointment_at"]) == "09:00"
+    assert alarms_of(env.db, id_, A) == mine
+    again = await update_appointment(ctx, request)
+    assert again["saved"] and again["participants"]["updated"] == 1
+
+
+@async_test
+async def test_212_계산하는_동안_다른_참여자가_약속에서_빠지면_404가_아니라_conflict():
+    await _left_while_calculating("약속에서_빠짐")
+
+
+@async_test
+async def test_212_계산하는_동안_다른_참여자가_그룹을_나가면_conflict():
+    """참여 행은 남음"""
+    await _left_while_calculating("그룹을_나감")
+
+
+def test_212_same_version은_마이크로초까지_같은_순간만():
+    assert same_version("2026-10-26T09:00:00.1234+09:00", "2026-10-26T00:00:00.123400+00:00")
+    assert same_version("2026-10-26T00:00:00Z", "2026-10-26T00:00:00.000000+00:00")
+    assert not same_version("2026-10-26T00:00:00.123456+00:00", "2026-10-26T00:00:00.123457+00:00")
+    assert not same_version("2026-10-26T00:00:00.999999+00:00", "2026-10-26T00:00:01+00:00")
