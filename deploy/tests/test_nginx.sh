@@ -14,7 +14,8 @@ echo "[1] 열린 주소(location)가 화이트리스트와 같음"
 got=$(grep -E '^\s*location ' "$NG/respec-api.conf" | sed -E 's/^\s+//; s/\s*\{\s*$//' | sort | tr '\n' '|')
 # 'location /' 은 두 번: 80 번 서버의 443 넘김, 443 번 서버의 마지막 404 처리
 want=$(printf '%s\n' \
-  'location ^~ /fn/' 'location = /me' 'location = /health' 'location = /health/deep' 'location = /ops/summary' \
+  'location ^~ /fn/' 'location = /fn/alarm-briefing' 'location = /fn/alarm-briefing-device' 'location = /fn/timetable-extract' \
+  'location = /me' 'location = /health' 'location = /health/deep' 'location = /ops/summary' \
   'location = /ml/predict' 'location = /ml/health' 'location /' 'location /' 'location /.well-known/acme-challenge/' | sort | tr '\n' '|')
 assert_eq "location 목록" "$want" "$got"
 assert_eq "마지막 location / 은 404" 1 "$(grep -c 'return 404;' "$NG/respec-api.conf")"
@@ -23,7 +24,7 @@ echo "[2] /ml 은 두 주소만 예측 서버로 감"
 ml_proxy=$(grep -E 'proxy_pass http://127.0.0.1:8091' "$NG/respec-api.conf" | sed -E 's/^\s+//' | sort | tr '\n' '|')
 assert_eq "예측 서버로 가는 proxy_pass" "proxy_pass http://127.0.0.1:8091/health;|proxy_pass http://127.0.0.1:8091/predict;|" "$ml_proxy"
 api_proxy=$(grep -cE 'proxy_pass http://127.0.0.1:8000;' "$NG/respec-api.conf")
-assert_eq "api 로 가는 proxy_pass 5개 (/fn · /me · /health · /health/deep · /ops/summary)" 5 "$api_proxy"
+assert_eq "api 로 가는 proxy_pass 8개 (/fn · 브리핑 둘 · 시간표 · /me · /health · /health/deep · /ops/summary)" 8 "$api_proxy"
 
 echo "[3] 헤더·로그 규칙"
 conf=$(cat "$NG/respec-api.conf")
@@ -42,6 +43,12 @@ echo "[3b] 요청 수 제한 · 쿼리스트링 거절 · 기본 서버 접속 �
 block() { awk -v lit="$1" 'index($0, lit) {on=1} on {print} on && /^    }/ {exit}' "$NG/respec-api.conf"; }
 assert_contains "/health/deep 에 요청 수 제한" "$(block 'location = /health/deep')" 'limit_req zone=health_deep'
 assert_contains "/fn/ 에 거친 상한" "$(block 'location ^~ /fn/')" 'limit_req zone=api_general'
+for p in alarm-briefing alarm-briefing-device timetable-extract; do
+  assert_contains "/fn/$p 에 거친 상한" "$(block "location = /fn/$p {")" 'limit_req zone=api_general'
+done
+assert_contains "브리핑은 오래 기다림" "$(block 'location = /fn/alarm-briefing {')" 'proxy_read_timeout 95s;'
+assert_contains "기기 브리핑도" "$(block 'location = /fn/alarm-briefing-device {')" 'proxy_read_timeout 95s;'
+assert_contains "시간표 사진 본문 크기" "$(block 'location = /fn/timetable-extract {')" 'client_max_body_size 6m;'
 assert_contains "/me 에 거친 상한" "$(block 'location = /me')" 'limit_req zone=api_general'
 assert_contains "/ops/summary 에 거친 상한" "$(block 'location = /ops/summary')" 'limit_req zone=api_general'
 assert_not_contains "/ops/ingest(서버 안 보고)는 안 엶" "$conf" 'location = /ops/ingest'

@@ -258,6 +258,15 @@ def test_gemini_요청_주소와_키_머리글():
     assert json.loads(sent.content)["generationConfig"]["maxOutputTokens"] == 1000
 
 
+def test_gemini_짝_없는_서러게이트는_이스케이프해_보냄():
+    body = {"candidates": [{"content": {"parts": [{"text": "{}"}]}, "finishReason": "STOP"}]}
+    create, seen = gemini(lambda _: httpx.Response(200, json=body))
+    run(create(request(user="그리고 \ud83d")))
+    (sent,) = seen
+    assert b"\\ud83d" in sent.content  # ?로 바꾸지 않음 (Edge의 JSON.stringify와 같음)
+    assert json.loads(sent.content)["contents"][0]["parts"][0]["text"] == "그리고 \ud83d"
+
+
 @pytest.mark.parametrize(
     ("response", "kind", "retry_after"),
     [

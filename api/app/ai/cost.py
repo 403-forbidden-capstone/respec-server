@@ -46,6 +46,8 @@ PRICES: dict[str, tuple[tuple[date, Price], ...]] = {
     ),
 }
 IMAGE_TOKENS_GUESS = 1200
+# 글이 아닌 답(TTS 음성)의 출력 토큰 어림 — 음성 단가표가 없어 가장 비싼 글 단가로 셈 (장부의 상한 확인용, ai_calls에는 안 적음)
+DIRECT_OUTPUT_TOKENS_GUESS = 2000
 
 
 def price_of(model: str, today: date) -> Price | None:
@@ -95,6 +97,13 @@ def estimate_usd(request: LlmRequest, today: date) -> tuple[float, float]:
     )
     sent = tokens * price.input / 1e6
     return round(sent + request.max_tokens * price.output / 1e6, 9), round(sent, 9)
+
+
+def estimate_direct_usd(input_chars: int, today: date) -> tuple[float, float]:
+    """llm.ts를 안 거치는 직접 호출(TTS)의 (예약 = 입력 + 출력 어림, 답을 못 받았을 때 = 입력만) — 가장 비싼 단가로"""
+    price = _worst(today)
+    sent = math.ceil(input_chars / 2) * price.input / 1e6
+    return round(sent + DIRECT_OUTPUT_TOKENS_GUESS * price.output / 1e6, 9), round(sent, 9)
 
 
 def kst_day(now: datetime) -> date:

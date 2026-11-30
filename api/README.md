@@ -11,6 +11,7 @@
 | `GET /me` | 토큰 주인의 `{"id": ...}` | 필요 |
 | `POST /fn/place-search` | 장소 검색(카카오 로컬). Edge `place-search`와 같은 요청 · 응답 — 아래 "장소 함수" | 필요 |
 | `POST /fn/place-reverse` | 좌표 → 주소(카카오 로컬). Edge `place-reverse`와 같은 요청 · 응답 | 필요 |
+| `POST /fn/voice-turn` 등 AI 주소 10개 | AI 대화 · 브리핑 · 시간표 사진 · 주간 요약 — 아래 "AI 주소" | 필요(`-device` 둘은 기기 키) |
 | `GET /ops/summary` | 운영 지표(합계 숫자만, `app/ops/`) — 아래 "운영 지표" | 팀 로그인 또는 `X-Ops-Key` |
 | `OPTIONS *` | CORS 사전 확인. 토큰 없이 204 | 없음 |
 
@@ -99,11 +100,11 @@
 
 | 하는 일 | 내용 |
 |---|---|
-| 하트비트 | 1분마다 `server_heartbeat.alive_at`에 지금 시각을 씀(작업 줄 3개 전부, mode와 상관없이). `/health/deep`이 이것이 15분 넘게 멈추면 실패로 답함(`HEALTH_REQUIRE_SCHEDULER=true`일 때). `last_success_at`은 이 경로가 안 건드림. 표에는 마지막 값 하나만 남으므로 성공은 5분에 한 줄 `heartbeat ok at=…`(INFO)로 로그에 남김 |
-| 작업 정시 | UTC 정시에 깨어남: `wake-check` · `alarm-roll` 5분마다(`:00 :05 …`, pg_cron `*/5`와 같은 시각), `suggestion-generate` 매일 09:00 UTC = 18:00 KST. 돌 때마다 `server_routes`(`kind = 'job'`)를 새로 읽음 |
+| 하트비트 | 1분마다 `server_heartbeat.alive_at`에 지금 시각을 씀(작업 줄 4개 전부, mode와 상관없이). `/health/deep`이 이것이 15분 넘게 멈추면 실패로 답함(`HEALTH_REQUIRE_SCHEDULER=true`일 때). `last_success_at`은 이 경로가 안 건드림. 표에는 마지막 값 하나만 남으므로 성공은 5분에 한 줄 `heartbeat ok at=…`(INFO)로 로그에 남김 |
+| 작업 정시 | UTC 정시에 깨어남: `wake-check` · `alarm-roll` 5분마다(`:00 :05 …`, pg_cron `*/5`와 같은 시각), `suggestion-generate` 매일 09:00 UTC = 18:00 KST, `voice-commit` 10분마다(`:00 :10 …`, pg_cron `voice-auto-commit`과 같은 정시). 돌 때마다 `server_routes`(`kind = 'job'`)를 새로 읽음 |
 | `edge` | 아무것도 안 함 (pg_cron이 Edge를 부름). 표에 줄이 없어도 같음 |
 | `shadow` | 세기만 함(쓰기 · 푸시 없음). 지금 구현된 것은 `wake-check`뿐: `find_missed_wake_alarms(p_now := 다음 정시, 24시간)`의 행 수를 로그 한 줄로 — `shadow job=wake-check boundary=2026-11-15T03:05:00Z checked=2`. 알람 · 사용자 번호는 안 찍고 수만 |
-| `server` | 서버가 실제로 함(지금 시각 기준으로 처리). 세 작업 모두 구현(S7) — 아래 표. 성공하면 `last_success_at` 기록, **실패하면 안 씀**(로그에는 오류 코드 · 종류만) → pg_cron이 Edge를 이어받음. 본문은 async라 프로세스 시작 때 만든 이벤트 루프 하나 · httpx 클라이언트 하나(`app/async_runtime.py`)에서 돌리고 종료 때 닫음. 구현이 없는 작업이 `server`로 정해지면(지금은 없음) `shadow`로 **낮추고 오류 로그**, `last_success_at`은 안 씀 |
+| `server` | 서버가 실제로 함(지금 시각 기준으로 처리). 네 작업 모두 구현 — 아래 표. 성공하면 `last_success_at` 기록, **실패하면 안 씀**(로그에는 오류 코드 · 종류만) → pg_cron이 Edge를 이어받음. 본문은 async라 프로세스 시작 때 만든 이벤트 루프 하나 · httpx 클라이언트 하나(`app/async_runtime.py`)에서 돌리고 종료 때 닫음. 구현이 없는 작업이 `server`로 정해지면(지금은 없음) `shadow`로 **낮추고 오류 로그**, `last_success_at`은 안 씀 |
 | 표를 못 읽음 · 모르는 값 | `edge`로 봄 (서버는 아무것도 안 함) |
 | 되돌리기 | `update server_routes set mode = 'edge' where kind = 'job' and name = '…'` — 다음 회차부터 서버는 안 함. 서버가 멈춰도 pg_cron이 Edge로 이어받음 |
 
@@ -112,6 +113,7 @@
 | `wake-check` | 안 함 | `find_missed_wake_alarms` 행 수만 로그 | `run_wake_check` — MISSED 기록 · 푸시(`EXPO_ACCESS_TOKEN` 선택) · 영수증 확인 |
 | `alarm-roll` | 안 함 | 구현 없음(안 함) | `run_alarm_roll` 배치 길 — 카카오 길찾기는 `KAKAO_REST_API_KEY`가 있을 때만(없으면 Edge와 같게 길찾기 없이) |
 | `suggestion-generate` | 안 함 | 구현 없음(안 함) | `run_suggestion_generate` |
+| `voice-commit` | 안 함 | 구현 없음(안 함) | `run_voice_commit` — 지난 기준일 대화 자동 정리(한 회차 3개 · 새 정리는 60초 안에만 시작). AI 키가 없거나 시도한 정리가 모두 실패하면 실패. 계속 실패할 때는 [`docs/runbook.md`](../docs/runbook.md) 8절 |
 
 **shadow가 정시 30초 전부터 정시 전까지만 도는 이유**: pg_cron이 정시에 Edge `wake-check`를 부르면 Edge가 MISSED를 기록해서, 그 뒤에 서버가 세면 후보가 0이 됨(이미 기록된 것은 `find_missed_wake_alarms`가 뺌). 그래서 정시 30초 전에 **정시를 기준 시각으로** 세어 Edge가 정시에 보게 될 후보와 같은 수를 얻음. 틱이 막혔다 정시를 넘겨 깨어나면 그 회차는 건너뜀(`회차 놓침` 로그). 앞당김이 없는 작업은 정시 뒤 60초까지는 한 번 돎. 시계가 뒤로 가면(시간 맞춤) `시계가 뒤로 감` 로그와 함께 하트비트 · 정시를 지금 기준으로 다시 잡음.
 
@@ -134,7 +136,7 @@
 
 ## 안전장치 (`app/core/safety/`, 완결점 R1 · L2)
 
-바깥 호출(카카오 · 푸시 · 예측 서버 · DB)이 같은 모듈을 지남. **값은 `app/core/safety/config.py` 한 곳** — 바꾸면 배포.
+바깥 호출(카카오 · 푸시 · 예측 서버 · DB · AI)이 같은 모듈을 지남. **값은 `app/core/safety/config.py` 한 곳** — 바꾸면 배포.
 
 | 호출 | 시간 제한 | 다시 하기 | 차단기 | 동시 수(줄) | 막히거나 실패하면 |
 |---|---|---|---|---|---|
@@ -143,19 +145,21 @@
 | 푸시(Expo) | 5초(연결 2.5초) | 429 · 5xx · 연결 실패(연결 시간 초과 포함) 1번 | 안 씀 | 안 씀 | 실패로 셈(시간 초과는 다시 안 보냄 — 두 번 갈 수 있어서) |
 | DB 읽기(GET · HEAD) | 3초(httpx 동작마다) | 429 · 5xx · 연결 끊김 1번 | 안 씀 | 안 씀 | 기존 오류 번역 |
 | DB 쓰기 · rpc | 3초(httpx 동작마다) | 안 함 | 안 씀 | 안 씀 | 도중에 끊지 않음 |
+| Gemini Live 토큰 | 10초 | 안 함 | 안 씀 | 4 (20) | 503 `VOICE_UNAVAILABLE` (DB와 같은 연결 풀이라 동시 수를 묶음) |
 
-- **요청 마감**: 요청마다 전체 시간(장소 4 · 미리보기 18 · 저장 · 수정 25 · 그 밖의 `/fn/*` 15초, 반복 회차는 없음)을 정하고 바깥 호출은 남은 시간만 기다림. **쓰기를 한 번이라도 시작하면 그 요청에는 마감을 더 적용하지 않음**(반쯤 저장되는 것 방지).
+- **요청 마감**: 요청마다 전체 시간(장소 4 · 미리보기 18 · 저장 · 수정 25 · AI 주소는 아래 "AI 주소" 표 · 그 밖의 `/fn/*` 15초, 반복 회차는 없음)을 정하고 바깥 호출은 남은 시간만 기다림. **쓰기를 한 번이라도 시작하면 그 요청에는 마감을 더 적용하지 않음**(반쯤 저장되는 것 방지).
 - 다시 하기 전 기다림은 0.5 ~ 1초(흔들기). `Retry-After`가 2초보다 길면 다시 안 함. 남은 시간이 모자라도 안 함.
 - 차단기: 1분 안 10건 이상 · 실패 절반 이상이면 30초 동안 안 부르고 바로 대체, 그 뒤 한 건 시험. 4xx(429 빼고)는 실패로 안 셈.
 - 동시 수 · 차단기 상태는 프로세스(api · scheduler)마다 따로이고 배포하면 0부터. `/ops/summary`의 `safety`에 합계(차단기 · 동시 수 · 다시 보낸 수 · 대체한 수)만 보임.
 - **DB · 카카오는 바깥에서 기다림을 끊지 않음** (`Policy.wall_clock=False`): 공용 연결 풀(DB · 카카오 · 로그인 확인)의 요청을 끊거나 버려 두고 다음을 보내면 httpcore가 "연결 중" 자리를 영영 남겨, 응답이 느리고 몰릴 때 풀 전체가 막힘(재시작해야 풀림). 시간 제한은 `safety.http_timeout(초)`(연결 · 보내기 · 받기 각각, 풀 기다리기만 30초). 새 호출을 붙일 때 `timeout=safety.http_timeout(seconds)`를 꼭 넘길 것. 예측 · 푸시처럼 `wall_clock`이 켜진 호출은 시간이 지나면 시도를 안 끊고 버려 둠.
 - 차단기 · 몰림에 막혀 **보내지 못한** 길찾기: 도보 구간이면 짧은 값을 내지 않고 길찾기 실패로(대체 값 · 확인 필요), 반복 회차는 하루 몫 · 재시도 기록 없이 다음 실행에서 다시.
 - 장애 흉내 시험: `tests/safety/`.
-- **사용자당 요청 제한**(완결점 2-14, `core/safety/rate.py`): 로그인 토큰의 사용자 id마다 몰아 쓰기 300(`USER_REQUEST_BURST`, 알람 상세 + · - 길게 누르기가 안 막히게) · 1분에 120개씩 다시 참(`USER_REQUESTS_PER_MINUTE`). 넘으면 429 `RATE_LIMITED` + `Retry-After`(초). 틀린 토큰은 안 세고(401), 서버 키 호출(반복 배치)은 제한 없음. 기억하는 사용자 10,000명 상한. `/ops/summary`의 `safety.user_limit`에 막은 수만. nginx의 IP당 제한은 그대로.
+- **사용자당 요청 제한**(완결점 2-14, `core/safety/rate.py`): 로그인 토큰의 사용자 id마다 몰아 쓰기 300(`USER_REQUEST_BURST`, 알람 상세 + · - 길게 누르기가 안 막히게) · 1분에 120개씩 다시 참(`USER_REQUESTS_PER_MINUTE`). 넘으면 429 `RATE_LIMITED` + `Retry-After`(초). 틀린 토큰은 안 세고(401), 서버 키 호출(반복 배치)은 제한 없음. 기억하는 사용자 10,000명 상한. `/ops/summary`의 `safety.user_limit`에 막은 수만. nginx의 IP당 제한은 그대로. 기기 키 길(`alarm-events-device` · `alarm-briefing-device` · `group-status-device`)도 키 주인의 같은 통으로 셈.
+- **시간표 사진 동시 처리**(`core/safety/inflight.py`): api 전체 3건 · 사용자마다 1건(`TIMETABLE_MAX_IN_FLIGHT*`). 본문을 읽기 전에 자리를 잡고, 넘으면 줄 없이 바로 502 `LLM_UNAVAILABLE`(`details.code` `RATE_LIMITED`) + `Retry-After` 10초 (앱이 `RATE_LIMITED`는 하루 횟수 초과로 알려서) — 사진 본문이 커서 겹치면 컨테이너 메모리(300MB)가 모자람.
 
 ## 서버 LLM 관문 (`app/ai/`, 완결점 L1 · L2)
 
-Edge `_shared/ai/llm.ts` · `prompts/index.ts` · `render.ts`의 서버판. **아직 어느 주소도 부르지 않음** — 앱의 AI는 Edge가 Gemini를 부르고, Edge 코드는 비상용으로 그대로 둠.
+Edge `_shared/ai/llm.ts` · `prompts/index.ts` · `render.ts`의 서버판. AI 주소(아래)와 scheduler의 `voice-commit` 작업이 부름. 스위치 표가 `edge`인 동안 앱의 AI는 Edge가 하고, Edge 코드는 비상용으로 그대로 둠.
 
 부르는 법: `await request.app.state.llm.call_point("T1", 변수, user_id=…, session_id=…, record_io=…)` → `LlmResult`. 실패해도 던지지 않음(`ok` · `code` · 화면에 보여도 되는 `message`). 템플릿 변수가 틀린 코드 버그만 던짐.
 
@@ -182,9 +186,26 @@ Edge `_shared/ai/llm.ts` · `prompts/index.ts` · `render.ts`의 서버판. **�
 - 단가(`cost.py`)는 2026-11-29 공식 가격표 값. 모델 · 가격이 바뀌면 여기를 고침. 단가표에 없는 모델은 가장 비싼 단가로 계산해 `cost_usd`에 남기고 `flags`에 `price_unknown`
 - 하루 비용은 메모리 + 처음 쓸 때 `ai_calls`의 오늘 `cost_usd` 합. 사용자 횟수는 메모리에만(배포하면 0부터)
 - **라우트를 만들 때**: `REQUEST_BUDGETS`에 그 주소의 마감을 넣을 것 — 안 넣으면 `/fn/*` 기본 15초가 T2(19초) · E4(28초)를 자름
-- Edge와 다른 것: 시간 초과 다시 보내기를 안 함 · 대체 모델 · 헤징 · 비용 상한 · Gemini 호출의 `cost_usd`가 남음 · 분당 · 하루 모델 한도표(`quota.ts`)는 안 옮김
+- Edge와 다른 것: 시간 초과 다시 보내기를 안 함 · 대체 모델 · 헤징 · 비용 상한 · Gemini 호출의 `cost_usd`가 남음 · 분당 · 하루 사용량 관문(`quota.ts`)은 `app/talk/quota.py`(env `AI_LIMIT_RPM` · `TPM` · `RPD` · `CONCURRENCY`, 비우면 8 · 200000 · 300 · 4, 0 = 끔) — Edge처럼 함수마다 따로 메모리에서 셈
 - 프롬프트 · 스키마 · 시험 기대값은 `node dev/gen_ai_assets.mjs --main-repo <본 레포 클론>`으로 만듦(손으로 안 고침). 본 레포가 바뀌면 다시 돌리고 `pytest tests/ai`
 - 시험은 가짜 클라이언트 · 가짜 네트워크만 씀 (Gemini 실호출 없음)
+
+### AI 주소 10개 (E5)
+
+Edge의 같은 이름 함수와 같은 요청 · 응답 · DB 쓰기 · 모델 요청. 코드는 `app/routers/` · `app/talk/` · `app/shared/`.
+
+| 주소 (`POST /fn/…`) | 하는 일 | 요청 마감(초) |
+|---|---|---|
+| `voice-session` | 자기 전 대화 시작 | 18 |
+| `voice-turn` | 대화 한 턴 | 30 |
+| `voice-commit` | 대화 끝 정리(서비스 키로 부르면 자동 정리, 202) | 43 |
+| `voice-live-token` · `routine-live-token` | Gemini Live 1회용 토큰 | 18 |
+| `alarm-briefing` · `alarm-briefing-device` | 기상 브리핑(`-device`는 기기 키) | 85 |
+| `group-status-device` | 그룹원 상태 안내(기기 키) | 14 |
+| `weekly-summary` | 주간 AI 요약 | 19 |
+| `timetable-extract` | 시간표 사진 → 수업 줄(Claude) | 33 |
+
+env: `GEMINI_API_KEY` · `ANTHROPIC_API_KEY`(시간표 사진, 없으면 `NOT_CONFIGURED`) · `ANTHROPIC_MODEL` · `AI_LIMIT_*` · `AI_PARALLEL_PREVIEW` · `AI_LOG_IO_USER_IDS` (뜻은 `.env.example`)
 
 ### 프롬프트 판 바꾸기 (배포 없이, 완결점 L4)
 

@@ -23,7 +23,7 @@ flowchart LR
   subgraph ec2["EC2 t4g.small (서울) · docker compose"]
     nginx["nginx<br/>HTTPS · 요청 제한 · CORS"] --> api["api (FastAPI)<br/>/health · /me · /fn/*"]
     nginx -. "/ml/* 서버끼리만" .-> ml["prepare-ml<br/>(1-11 대기)"]
-    sched["scheduler<br/>5분 · 18:00 작업 · 하트비트"]
+    sched["scheduler<br/>5분 · 10분 · 18:00 작업 · 하트비트"]
   end
   api --> sb[("Supabase<br/>DB · 로그인")]
   sched --> sb
@@ -34,7 +34,7 @@ flowchart LR
 
 - **스위치 표** `public.server_routes (kind, name, mode)`: 함수 줄(앱이 부르는 Edge 함수) = `edge` · `canary`(지정 계정만) · `server`, 작업 줄(예약 작업) = `edge` · `shadow`(세기만) · `server`. 앱은 호출 때 표를 보고 Edge · 서버 중 고르고(읽기 함수는 서버가 못 쓸 상태면 자동으로 Edge), pg_cron은 서버가 멈추면 Edge로 이어받음. 표를 못 읽으면 전부 `edge`.
 - **scheduler**는 api와 같은 이미지에 시작 명령만 다름. 1분마다 `server_heartbeat.alive_at`을 갱신하고(`/health/deep`이 15분 넘게 멈추면 감시 메일), 작업 줄이 `shadow` · `server`인 작업만 함.
-- 서버가 부르는 곳: Supabase(DB · 로그인 공개 키), 카카오(장소 · 길찾기), Expo Push(푸시 모듈). 비밀값은 서버 env 파일에만(`/srv/respec/*.env`, 이름 목록 = `.env.example`).
+- 서버가 부르는 곳: Supabase(DB · 로그인 공개 키), 카카오(장소 · 길찾기), Expo Push(푸시 모듈), Gemini · Claude(AI 주소 · 자동 정리). 비밀값은 서버 env 파일에만(`/srv/respec/*.env`, 이름 목록 = `.env.example`).
 - 예측 켜기 값(`prepare_ml_enabled` · `prepare_ml_allowed_user_ids` · `prepare_ml_codebook_version`)은 서버 전용 설정 표 `public.server_settings`에서 읽음(2-3, 30초 캐시 · 읽기 실패면 직전 값, 처음부터 실패면 꺼짐). env에는 없음 — 바꾸려면 SQL 편집기에서 표를 고치고 `/health/deep`의 `ml`(켜짐 · 판 · 허용 계정 수 · `source`)로 확인. 주소 · 토큰(`PREPARE_ML_URL` · `_API_TOKEN`)만 env. 지금 서버는 예측을 안 부름(`prepare-ml`이 안 떠 있음, 1-11 대기).
 
 ## 2. 배포 길
@@ -82,7 +82,7 @@ SQL 전문 · 확인 방법 · 이어받기 시간표 · 데모 전날 점검표
 
 ## 4. 함수별 담당
 
-Edge 함수 24개 중 13개의 서버판이 있음. **현재 모드는 운영 `server_routes`를 읽기만 해서 확인한 값**(11/15 18:39 KST, `canary` 대상 계정 0명). `(2-19)`를 단 다섯은 그 뒤에 옮긴 것이라 본 레포 마이그레이션 `20261129235500`이 적용되면 `edge`로 줄이 생김.
+Edge 함수 24개 중 23개의 서버판이 있음. **현재 모드는 운영 `server_routes`를 읽기만 해서 확인한 값**(11/15 18:39 KST, `canary` 대상 계정 0명). `(2-19)`를 단 다섯은 그 뒤에 옮긴 것이라 본 레포 마이그레이션 `20261129235500`이 적용되면 `edge`로 줄이 생김. `(E5)`를 단 AI 함수 10개와 자동 정리 작업 줄은 본 레포 마이그레이션 `20261130011500_server_routes_ai.sql`이 적용되면 `edge`로 줄이 생김(줄이 없으면 `edge`).
 
 | Edge 함수 | 서버 쪽 | 스위치 키 `(kind, name)` | 현재 모드 |
 |---|---|---|---|
@@ -97,22 +97,34 @@ Edge 함수 24개 중 13개의 서버판이 있음. **현재 모드는 운영 `s
 | `suggestion-apply` (알람 조정 제안 적용) | `POST /fn/suggestion-apply` | `function · suggestion-apply` | `edge` (2-19) |
 | `briefing-device` (기기 키 발급 · 폐기) | `POST /fn/briefing-device` | `function · briefing-device` | `edge` (2-19) |
 | `alarm-events-device` (폰 네이티브의 기록 올리기, 기기 키) | `POST /fn/alarm-events-device` | `function · alarm-events-device` | `edge` (2-19) |
+| `voice-session` (대화 시작) | `POST /fn/voice-session` | `function · voice-session` | `edge` (E5) |
+| `voice-turn` (대화 한 턴) | `POST /fn/voice-turn` | `function · voice-turn` | `edge` (E5) |
+| `voice-commit` (앱이 부름, 대화 끝 정리) | `POST /fn/voice-commit` | `function · voice-commit` | `edge` (E5) |
+| `voice-live-token` (실시간 음성 토큰) | `POST /fn/voice-live-token` | `function · voice-live-token` | `edge` (E5) |
+| `routine-live-token` (아침 루틴 음성 토큰) | `POST /fn/routine-live-token` | `function · routine-live-token` | `edge` (E5) |
+| `alarm-briefing` (기상 브리핑) | `POST /fn/alarm-briefing` | `function · alarm-briefing` | `edge` (E5) |
+| `alarm-briefing-device` (기기 키) | `POST /fn/alarm-briefing-device` | `function · alarm-briefing-device` | `edge` (E5) |
+| `group-status-device` (기기 키) | `POST /fn/group-status-device` | `function · group-status-device` | `edge` (E5) |
+| `weekly-summary` (주간 요약) | `POST /fn/weekly-summary` | `function · weekly-summary` | `edge` (E5) |
+| `timetable-extract` (시간표 사진, Claude) | `POST /fn/timetable-extract` | `function · timetable-extract` | `edge` (E5) |
 | `alarm-roll` (5분마다 반복 회차) | scheduler | `job · alarm-roll` | `edge` |
 | `wake-check` (5분마다 기상 확인) | scheduler | `job · wake-check` | `edge` |
 | `suggestion-generate` (매일 18:00 KST 제안) | scheduler | `job · suggestion-generate` | `edge` |
+| `voice-commit` (10분마다 대화 자동 정리) | scheduler | `job · voice-commit` | `edge` (E5) |
 
-`alarm-events-device` 줄은 `server`로 바꿔도 폰에 닿지 않음: 네이티브가 앱이 저장한 Edge 주소에서 끝부분만 바꿔 부름. 넘기려면 앱 · 네이티브 변경이 필요하고 네이티브 길에는 자동 넘김이 없음.
+기기 키로 부르는 `alarm-events-device` · `alarm-briefing-device` · `group-status-device` 줄은 `server`로 바꿔도 폰에 닿지 않음: 네이티브가 앱이 저장한 Edge 주소로만 부름. 넘기려면 앱 · 네이티브 변경이 필요하고 네이티브 길에는 자동 넘김이 없음.
 
 (2-19) 다섯 줄은 그 서버판이 배포된 것(`/health`의 `version`)을 확인한 뒤에만 `canary` · `server`로. 배포 전에 켜면 404이고 쓰기 함수는 Edge로 되돌아가지 않음.
+
+(E5) 줄도 같음. 추가로 서버 env에 `GEMINI_API_KEY`(시간표 사진은 `ANTHROPIC_API_KEY`)가 있어야 하고, nginx 변경(브리핑 대기 · 시간표 본문 크기)을 서버에 반영한 뒤에 켬 — [`docs/runbook.md`](docs/runbook.md) 8절.
 
 옮기지 않은 것:
 
 | Edge 함수 | 상태 |
 |---|---|
 | `alarm-suggest-ml-test` | 안 옮김(개발용) |
-| `voice-session` · `voice-turn` · `voice-commit` · `voice-live-token` · `routine-live-token` · `alarm-briefing` · `alarm-briefing-device` · `group-status-device` · `timetable-extract` · `weekly-summary` | AI를 쓰는 함수 10개 — AI 이전 몫(2-16) |
 
-DB 안 예약 작업(`voice-auto-commit` · `friend-requests-expire` · `friend-records-purge`)은 M1이 안 건드려 그대로. 코드 위치는 `api/app/routers/`(경로) · `api/app/jobs*.py`(예약 작업) · 시험은 `api/tests/` + `dev/contract/`.
+DB 안 예약 작업 `friend-requests-expire` · `friend-records-purge`는 그대로. `voice-auto-commit`은 본 레포 마이그레이션 `20261130011500`부터 `run_job('voice-commit')` — 작업 줄이 `edge`면 지금처럼 Edge를 부름. 코드 위치는 `api/app/routers/`(경로) · `api/app/jobs*.py`(예약 작업) · 시험은 `api/tests/` + `dev/contract/`.
 
 ## 5. 측정값
 
