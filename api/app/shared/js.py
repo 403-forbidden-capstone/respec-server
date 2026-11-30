@@ -184,8 +184,17 @@ def js_json(value: Any) -> str:
     raise TypeError(f"JSON으로 만들 수 없는 값: {type(value).__name__}")
 
 
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def escape_surrogates(json_text: str) -> str:
+    """JSON 글의 서러게이트를 \\udxxx로 — JSON.stringify(ES2019)처럼 짝 없는 서러게이트도 UTF-8로 보낼 수 있게
+    (앱이 UTF-16 길이로 자르면 이모지 가운데가 잘린 글이 올 수 있음)"""
+    return _SURROGATE.sub(lambda m: f"\\u{ord(m.group()):04x}", json_text)
+
+
 def _json_str(text: str) -> str:
-    return _json.dumps(text, ensure_ascii=False)
+    return escape_surrogates(_json.dumps(text, ensure_ascii=False))
 
 
 def ms(dt: datetime) -> int:

@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 
 from ..core import safety
+from ..shared.js import escape_surrogates
 from .llm_types import LlmClientError, LlmRequest, LlmResponse, Usage
 
 BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
@@ -123,7 +124,7 @@ class GeminiClient:
             response = await self._client.post(
                 f"{BASE_URL}/{request.model}:generateContent",
                 headers={"x-goog-api-key": self._key, "content-type": "application/json"},
-                content=json.dumps(to_body(request), ensure_ascii=False).encode("utf-8", errors="replace"),
+                content=escape_surrogates(json.dumps(to_body(request), ensure_ascii=False)).encode("utf-8"),
                 timeout=safety.http_timeout(timeout),
             )
         except httpx.TimeoutException:
