@@ -38,7 +38,7 @@ Edge는 도커 안에서 돌아 가짜 서버를 `host.docker.internal:28999`로
 ## 실행
 
 ```bash
-python dev/contract/run.py                          # 전부 (AI 그룹 뺀 13그룹 · 471경우, 10분쯤)
+python dev/contract/run.py                          # 전부 (AI 그룹 뺀 13그룹 · 476경우, 10분쯤)
 python dev/contract/run.py --group ai               # AI 함수 8그룹 (아래 "AI 함수")
 python dev/contract/run.py --group suggest,commit,roll,edit,wake,editpush,suggestgen,sync,account,device,notify,apply,keys,ai   # 전부 + AI
 python dev/contract/run.py --group wake,editpush    # 그룹만
@@ -48,10 +48,10 @@ python dev/contract/run.py --out dev/.stack/계약시험.json   # 경우별 요�
 
 | 그룹 | 대상 | 경우 |
 |---|---|---|
-| `suggest` | alarm-suggest (미리보기) | 41 |
-| `commit` | alarm-commit (저장) | 47 |
+| `suggest` | alarm-suggest (미리보기 · 없는 날짜 3) | 44 |
+| `commit` | alarm-commit (저장 · 없는 날짜 1) | 48 |
 | `roll` | alarm-roll (본인 길 · 배치) | 23 |
-| `edit` | appointment-edit (수정 · 삭제 · 복원 · 나가기 · 중간 실패 원자성 4 · 동시 수정 6) | 61 |
+| `edit` | appointment-edit (수정 · 삭제 · 복원 · 나가기 · 중간 실패 원자성 4 · 동시 수정 6 · 없는 날짜 1) | 62 |
 | `wake` | wake-check — 본인 미확인 · 친구 '깨워 볼까요?' · 후속 '일어났어요' | 30 |
 | `editpush` | appointment-edit 공동 약속 푸시 — 바뀜 · 취소 · 조용한 푸시 · 확인 필요 | 20 |
 | `suggestgen` | suggestion-generate (후보 · 만든 수 · 건너뛴 수 · 두 번째 실행) | 18 |

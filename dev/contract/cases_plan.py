@@ -330,6 +330,25 @@ def suggest_cases() -> list[Case]:
             {"appointment": new_appt(t3, dest={"name": "x", "lat": 37.5})},
         ),
         Case("suggest/검증 · 날짜 모양(400)", "alarm-suggest", "A", {"appointment": new_appt("내일 열 시")}),
+        # 그 달에 없는 29~31일은 Edge(V8)가 다음 달로 넘겨 받음, 32일은 거절
+        Case(
+            "suggest/날짜 · 2월 30일은 다음 달로 받음",
+            "alarm-suggest",
+            "A",
+            {"appointment": new_appt("2027-02-30T10:00:00+09:00"), "participant": MANUAL40},
+        ),
+        Case(
+            "suggest/날짜 · 4월 31일 24시(다음 달로 이틀)",
+            "alarm-suggest",
+            "A",
+            {"appointment": new_appt("2027-04-31T24:00:00+09:00"), "participant": MANUAL40},
+        ),
+        Case(
+            "suggest/검증 · 2월 32일(400)",
+            "alarm-suggest",
+            "A",
+            {"appointment": new_appt("2027-02-32T10:00:00+09:00"), "participant": MANUAL40},
+        ),
         Case(
             "suggest/검증 · levels 범위 밖(400)",
             "alarm-suggest",
@@ -361,6 +380,15 @@ def commit_cases() -> list[Case]:
 
     cases: list[Case] = [
         Case("commit/새 약속 · 직접 입력 이동", "alarm-commit", "A", new()),
+        Case(
+            "commit/날짜 · 2월 30일 약속은 3월 2일로 저장",
+            "alarm-commit",
+            "A",
+            {
+                "appointment": new_appt("2027-02-30T10:00:00+09:00", title="없는 날"),
+                "participant": MANUAL40,
+            },
+        ),
         Case(
             "commit/새 약속 · 반복 주간(첫 회차만)",
             "alarm-commit",
