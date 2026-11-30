@@ -24,8 +24,11 @@ class Policy:
 # DB · 카카오는 요청이 많이 겹칠 수 있는 공용 연결 풀의 호출이라 wall_clock 끔 — 바깥에서 끊거나 버려 두고 다음을 보내면
 # httpcore가 "연결 중" 자리를 영영 남겨 풀이 막힘(공용 풀 = DB · 카카오 · 로그인 확인). 시간 제한은 httpx 동작마다
 KAKAO = Policy(timeout=4.0, retries=1, breaker=True, limit="kakao", wall_clock=False)
-# 예측은 재시도 없음 — 실패하면 바로 P80
+# 예측은 재시도 없음 — 실패하면 바로 P80. 1.5초는 줄에서 기다린 시간까지 합친 값 (app/shared/prepare_ml.py call_predict)
 PREDICT = Policy(timeout=1.5, breaker=True, limit="predict")
+# 예측 줄에서는 시간 제한의 이 비율(1.5초면 0.3초)까지만 기다리고, 넘으면 보내지 않고 P80. 보낸 시도가 시간 제한의
+# BREAKER_FULL_TIMEOUT_RATIO보다 긴 시간을 받아야, 답 없는 예측 서버가 호출이 몰릴 때도 차단기에 세어짐
+PREDICT_QUEUE_RATIO = 0.2
 # DB(PostgREST) 읽기만 다시 함. 쓰기는 다시 하지 않고, 도중에 끊지도 않음(저장됐는데 실패로 답하는 일 방지)
 DB_READ = Policy(timeout=3.0, retries=1, wall_clock=False)
 PUSH = Policy(timeout=5.0, retries=1)

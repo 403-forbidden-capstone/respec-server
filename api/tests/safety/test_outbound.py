@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 from datetime import UTC, datetime
 
 import httpx
@@ -266,6 +267,88 @@ def test_예측_동시_2_줄_넘치면_none(monkeypatch):
     safety.reset()
     upstream = Upstream(Signer("k1"), 200)
     assert predict_c1(upstream) is None and upstream.calls == []
+
+
+C1 = ({"model": "c1_mae", "features": {}}, {"enabled": True, "url": "http://prepare-ml:8091", "token": "t"})
+
+
+def predict_budget(monkeypatch, seconds: float) -> None:
+    tiny(monkeypatch, "PREDICT", timeout=seconds)
+    monkeypatch.setattr("app.shared.prepare_ml.ML_TIMEOUT_DEFAULT_MS", int(seconds * 1000))
+
+
+async def timed(coro) -> tuple[object, float]:
+    started = time.monotonic()
+    result = await coro
+    return result, time.monotonic() - started
+
+
+def test_예측은_줄_대기까지_합쳐_시간_제한_안(monkeypatch):
+    predict_budget(monkeypatch, 0.5)
+    upstream = Upstream(Signer("k1"), "hang")
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
+            pilot = {"features": {"baseline_observed": 30}}
+            first = [asyncio.create_task(timed(request_ml_prediction(client, *C1))) for _ in range(2)]
+            await asyncio.sleep(0.2)  # 자리 2개가 찬 뒤에 옴 — 앞 호출은 0.3초 뒤에 자리를 비움
+            late = [timed(request_ml_prediction(client, *C1)) for _ in range(2)]
+            late += [timed(request_v2(client, "http://prepare-ml:8091", "t", pilot)) for _ in range(2)]
+            return await asyncio.gather(*first, *late)
+
+    results = run(go())
+    assert [value for value, _ in results] == [None] * 6
+    assert max(took for _, took in results) < 0.65  # 줄 대기를 따로 세면 0.3 + 0.5 = 0.8초
+    assert len(upstream.calls) == 2  # 늦게 온 네 건은 0.1초만 기다리고 보내지 않음
+
+
+def test_예측_줄에서_기다린_호출은_남은_시간만_받음(monkeypatch):
+    predict_budget(monkeypatch, 1.0)
+    received: list[float] = []
+
+    async def slow(request: httpx.Request) -> httpx.Response:
+        received.append(request.extensions["timeout"]["read"])
+        await asyncio.sleep(0.05)
+        return httpx.Response(200, json={"model": "c1_mae", "minutes": 71, "prediction_type": "point"})
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(slow)) as client:
+            return await asyncio.gather(*(request_ml_prediction(client, *C1) for _ in range(3)))
+
+    assert run(go()) == [{"model": "c1_mae", "minutes": 71}] * 3
+    assert received[0] > 0.98 and received[1] > 0.98
+    assert 0.75 < received[2] < 0.97  # 앞 두 건(0.05초)을 기다린 만큼 줄어듦
+
+
+def test_예측_요청_마감이_더_짧으면_그_시간():
+    upstream = Upstream(Signer("k1"), "hang")
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
+            with safety.request_budget(0.2):
+                return await timed(request_ml_prediction(client, *C1))
+
+    value, took = run(go())
+    assert value is None and took < 0.6 and len(upstream.calls) == 1
+
+
+def test_예측이_답_없으면_호출이_계속_몰려도_차단기가_열림(monkeypatch):
+    """줄에서 오래 기다린 짧은 시도만 이어지면 시간 초과가 안 세어져 차단기가 안 열림 — 줄 대기 상한이 막음"""
+    predict_budget(monkeypatch, 0.3)
+    upstream = Upstream(Signer("k1"), "hang")
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
+            tasks = []
+            for _ in range(60):  # 0.04초마다 한 건 — 자리 2개가 계속 차 있음
+                tasks.append(asyncio.create_task(request_ml_prediction(client, *C1)))
+                await asyncio.sleep(0.04)
+            return await asyncio.gather(*tasks)
+
+    assert run(go()) == [None] * 60
+    state = {b["name"]: b for b in safety.registry().snapshot()["breakers"]}
+    assert state["predict"]["state"] == "open" and state["predict"]["rejected"] >= 1
+    assert len(upstream.calls) < 30
 
 
 # ---- 푸시 -------------------------------------------------------------------

@@ -15,7 +15,14 @@ from typing import Any
 import httpx
 
 from ..core import safety
-from .prepare_ml import approved_ml_profile, calendar_features, note_used, previous_date_key, version_of
+from .prepare_ml import (
+    approved_ml_profile,
+    calendar_features,
+    call_predict,
+    note_used,
+    previous_date_key,
+    version_of,
+)
 from .server_settings import predict_settings
 from .supabase import create_service_client
 from .tz import local_date_key
@@ -74,16 +81,14 @@ async def request_v2(client: httpx.AsyncClient, endpoint: str, token: str, reque
     ):
         return None
     try:
-        # core/safety: 1.5초 · 다시 하지 않음 · C1/W4와 같은 예측 차단기 · 동시 수 — 막히면 아래 except로 None
-        response = await safety.call(
-            safety.config.PREDICT,
-            "predict",
+        # core/safety: 줄 대기까지 1.5초 · 다시 하지 않음 · C1/W4와 같은 예측 차단기 · 동시 수 — 막히면 아래 except로 None
+        response = await call_predict(
             lambda seconds: client.post(
                 endpoint.rstrip("/") + "/predict",
                 json=request,
                 headers={"x-api-key": token},
                 timeout=safety.http_timeout(seconds),
-            ),
+            )
         )
         if response.status_code != 200:
             return None

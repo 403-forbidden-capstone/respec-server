@@ -3,7 +3,8 @@
 실험 기능이고 기본은 꺼짐. 켜는 조건 6가지(plan.py `_optional_ml_prediction`): 기능 플래그 · 이 계획이 허용 · 사용자 UUID 허용 목록 ·
 URL · 토큰 · 검증된 프로필(서버 전용 표). 어느 하나라도 어긋나거나 호출이 실패하면 None → 원래 P80 계산으로.
 판 이름(서버판): 예측 서버가 답에 넣는 `version`(모델 폴더@.cbm 해시 앞자리)을 값과 같이 돌려주고 로그에 남김 — 옛 이미지는 안 주므로 없어도 됨.
-안전장치(core/safety): 1.5초(요청 마감이 더 짧으면 남은 시간) · 다시 하지 않음 · 차단기 · 동시 2(줄 20). 막혀도 None → P80.
+안전장치(core/safety): 줄 대기 + 시도를 합쳐 1.5초(요청 마감이 더 짧으면 남은 시간) · 줄에서는 0.3초까지 · 다시 하지 않음 ·
+차단기 · 동시 2(줄 20). 막혀도 None → P80.
 MlPrediction · MlRequest · MlProfile은 JSON 모양이라 dict(TypedDict) — 키 이름은 원본 그대로.
 """
 
@@ -11,6 +12,8 @@ import json
 import logging
 import math
 import re
+import time
+from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal, NotRequired, TypedDict
 from urllib.parse import urlsplit
@@ -19,6 +22,7 @@ import httpx
 
 from ..core import safety
 from ..core.read import js_trim
+from ..core.safety import budget
 from ..kakao_parse import out_number
 from .js import ms, parse_iso
 from .tz import local_date_key
@@ -215,6 +219,29 @@ def _is_integer(value: Any) -> bool:
     return isinstance(value, float) and value.is_integer()
 
 
+async def call_predict(
+    attempt: Callable[[float], Awaitable[httpx.Response]], seconds: float | None = None
+) -> httpx.Response:
+    """예측 서버 호출 한 번(C1/W4 · 설문 v2가 같이 씀) — 줄에서 기다린 시간과 시도를 합쳐 seconds(기본 1.5초) 안.
+    요청 마감이 더 짧으면 그쪽. 줄에서 PREDICT_QUEUE_RATIO를 넘게 기다리면 보내지 않음(Overloaded)"""
+    total = safety.config.PREDICT.timeout if seconds is None else seconds
+    deadline = time.monotonic() + total
+
+    def left() -> float:
+        mine = max(0.0, deadline - time.monotonic())
+        request_left = budget.remaining()
+        return mine if request_left is None else min(mine, request_left)
+
+    return await safety.call(
+        safety.config.PREDICT,
+        "predict",
+        attempt,
+        timeout=total,
+        remaining=left,
+        queue_timeout=total * safety.config.PREDICT_QUEUE_RATIO,
+    )
+
+
 async def request_ml_prediction(
     client: httpx.AsyncClient, request: MlRequest, config: MlConfig
 ) -> MlPrediction | None:
@@ -256,7 +283,7 @@ async def request_ml_prediction(
         return prediction
 
     try:
-        # 요청 전체(응답 읽기까지)에 시간 제한 — 원본의 AbortController와 같음
-        return read(await safety.call(safety.config.PREDICT, "predict", post, timeout=timeout_ms / 1000))
+        # 요청 전체(줄 대기 · 응답 읽기까지)에 시간 제한 — 원본의 AbortController와 같음
+        return read(await call_predict(post, timeout_ms / 1000))
     except Exception:
         return None  # Optional model: callers preserve the existing prepare-time calculation.
