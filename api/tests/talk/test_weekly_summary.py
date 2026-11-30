@@ -191,6 +191,13 @@ async def tick() -> None:
     await asyncio.sleep(0.03)
 
 
+async def called(t: Setup, times: int = 1) -> None:
+    """모델이 times번 불릴 때까지 — 그때는 잠금 줄이 만들어져 있음 (정해 둔 시간은 부하가 걸리면 모자람)"""
+    async with asyncio.timeout(5):
+        while len(t.model.seen) < times:
+            await asyncio.sleep(0.001)
+
+
 # ───── 기록 일수 ─────
 
 
@@ -435,6 +442,7 @@ async def test_같은_주를_동시에_3번_요청해도_Gemini는_한_번_모�
     t.journal("2026-11-24", "화요일")
     t.model.gate = asyncio.Event()
     tasks = [asyncio.create_task(t.run()) for _ in range(3)]
+    await called(t)
     await tick()  # 셋 다 잠금 단계까지 감
     t.model.gate.set()
     a, b, c = await asyncio.gather(*tasks)
@@ -452,6 +460,7 @@ async def test_잡은_요청이_실패하면_기다린_요청은_CONFLICT_잠금
     t.model.fail = True
     first = asyncio.create_task(code(t.run()))
     second = asyncio.create_task(code(t.run()))
+    await called(t)
     await tick()
     t.model.gate.set()
     assert await asyncio.gather(first, second) == ["LLM_UNAVAILABLE", "CONFLICT"]
@@ -491,14 +500,15 @@ def expire(t: Setup) -> None:
 async def test_잠금이_지나_다른_요청이_잡으면_앞_요청은_그_잠금과_글을_안_건드림():
     t = Setup()
     t.journal("2026-11-24", "화요일")
+    before = len(t.model.seen)
     open_a = t.model.hold_next()
     a = asyncio.create_task(t.run())
-    await tick()
+    await called(t, before + 1)
     expire(t)  # A의 잠금이 지남 (모델이 30초를 넘김)
     await asyncio.sleep(0.005)  # 두 잠금의 시각이 같은 밀리초가 되지 않게
     open_b = t.model.hold_next()
     b = asyncio.create_task(t.run())
-    await tick()
+    await called(t, before + 2)
     lock_b = week_row(t)["claimed_until"]
     assert lock_b and parse_iso(lock_b).timestamp() * 1000 > now_ms()
     open_a.set()
@@ -516,14 +526,15 @@ async def test_잠금이_지나_다른_요청이_잡으면_앞_요청은_그_잠
 async def test_잠금을_잃은_요청이_실패해도_다른_요청의_잠금은_그대로():
     t = Setup()
     t.journal("2026-11-24", "화요일")
+    before = len(t.model.seen)
     open_a = t.model.hold_next(empty=True)
     a = asyncio.create_task(code(t.run()))
-    await tick()
+    await called(t, before + 1)
     expire(t)
     await asyncio.sleep(0.005)  # 두 잠금의 시각이 같은 밀리초가 되지 않게
     open_b = t.model.hold_next()
     b = asyncio.create_task(t.run())
-    await tick()
+    await called(t, before + 2)
     lock_b = week_row(t)["claimed_until"]
     open_a.set()
     assert await a == "LLM_UNAVAILABLE"
@@ -536,9 +547,10 @@ async def test_잠금을_잃은_요청이_실패해도_다른_요청의_잠금�
 async def test_만드는_사이_일기를_고치면_저장하지_않고_다음_요청이_다시_만듦():
     t = Setup()
     t.journal("2026-11-24", "화요일")
+    before = len(t.model.seen)
     open_ = t.model.hold_next()
     a = asyncio.create_task(code(t.run()))
-    await tick()
+    await called(t, before + 1)
     t.db.rows("daily_journals")[0].update(edited_summary="화요일 고침", is_edited=True)
     open_.set()
     assert await a == "CONFLICT"  # 저장된 글도 없어서
@@ -555,9 +567,10 @@ async def test_저장된_요약이_있는데_일기가_바뀌면_저장된_글�
     t.journal("2026-11-24", "화요일")
     first = await t.run()
     t.journal("2026-11-25", "수요일")
+    before = len(t.model.seen)
     open_ = t.model.hold_next()
     a = asyncio.create_task(t.run())
-    await tick()
+    await called(t, before + 1)
     t.journal("2026-11-26", "목요일")
     open_.set()
     r = await a
@@ -569,9 +582,10 @@ async def test_저장된_요약이_있는데_일기가_바뀌면_저장된_글�
 async def test_만드는_사이_일기를_모두_지우면_저장하지_않고_다음_요청은_줄_삭제():
     t = Setup()
     t.journal("2026-11-24", "화요일")
+    before = len(t.model.seen)
     open_ = t.model.hold_next()
     a = asyncio.create_task(code(t.run()))
-    await tick()
+    await called(t, before + 1)
     t.db.tables["daily_journals"] = []
     open_.set()
     assert await a == "CONFLICT"
