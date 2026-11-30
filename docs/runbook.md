@@ -252,9 +252,12 @@ select jobid, jobname, username, schedule, command, active from cron.job order b
 
 | 확인 | 방법 · 넘겨도 되는 상태 |
 |---|---|
-| shadow 대조 | `api/README.md` "Edge와 대조하는 법"대로: 같은 정시의 서버 `checked=` = Edge 응답 `checked`(±1은 이유를 적음), 0이 아닌 정시가 하나 이상, `회차 놓침` · `shadow 실패` · `shadow 예외` 로그 없음. 로그: `sudo docker logs --since 24h respec-scheduler-1 2>&1 \| grep "job=wake-check"` |
-| 푸시 설정 | Edge 비밀값 목록(대시보드 Edge Functions → Secrets, 이름만)에 `EXPO_ACCESS_TOKEN`이 있으면 서버에도 있어야 함: `sudo grep -c '^EXPO_ACCESS_TOKEN=.' /srv/respec/api.env`가 `1`(값은 안 찍힘) |
+| shadow 대조 | `api/README.md` "Edge와 대조하는 법"대로: 같은 정시의 서버 `checked=` = Edge 응답 `checked`(±1은 이유를 적음), 0이 아닌 정시가 하나 이상, `회차 놓침` · `shadow 실패` · `shadow 예외` 로그 없음. 로그: `sudo docker logs --since 24h respec-scheduler-1 2>&1 \| grep -E "job=wake-check\|heartbeat"` (`heartbeat ok` 줄까지 필요) |
+| 푸시 설정 | Edge 비밀값 목록(대시보드 Edge Functions → Secrets, 이름만)에 `EXPO_ACCESS_TOKEN`이 있으면 서버에도 있어야 함: `sudo grep -c '^EXPO_ACCESS_TOKEN=.' /srv/respec/api.env`가 `1`(값은 안 찍힘). Expo가 그 값을 받는지는 [wake-check_전환_준비.md](wake-check_전환_준비.md) 1절 확인 2 |
+| 실행 시각 | `server` 모드도 정시 30초 전에 그 시각 기준으로 돌아 '마지막 울림 + 30분'이 정시인 알람은 Edge보다 4분 30초 늦음. 고치고 넘기거나 받아들이기로 정함([wake-check_전환_준비.md](wake-check_전환_준비.md) 판단 2) |
 | 기록 · 푸시가 Edge와 같음 | shadow는 후보 수만 견줌. 기록 · 푸시는 계약 시험(`dev/contract` `wake` 그룹), 15분 뒤 푸시 영수증 확인은 단위 시험만 |
+
+대조 도구 `dev/wake_shadow_compare.py`, 순서와 SQL 모음은 [wake-check_전환_준비.md](wake-check_전환_준비.md) · [sql/wake-check_전환.sql](sql/wake-check_전환.sql).
 
 넘기기(SQL 편집기, 되돌리기는 `'shadow'`):
 
