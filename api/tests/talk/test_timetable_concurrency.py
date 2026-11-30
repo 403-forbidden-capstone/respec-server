@@ -103,8 +103,9 @@ class Body:
 
 
 def busy(response: httpx.Response, message: str) -> None:
-    assert response.status_code == 429, response.text
-    assert response.json() == {"error": {"code": "RATE_LIMITED", "message": message}}
+    assert response.status_code == 502, response.text
+    error = {"code": "LLM_UNAVAILABLE", "message": message, "details": {"code": "RATE_LIMITED"}}
+    assert response.json() == {"error": error}
     assert response.headers["retry-after"] == str(safety_config.TIMETABLE_RETRY_AFTER_SECONDS)
     assert response.headers["access-control-allow-origin"] == "*"
 
@@ -114,7 +115,7 @@ def test_상한_값은_2에서_4_사이_사용자마다_1():
     assert safety_config.TIMETABLE_MAX_IN_FLIGHT_PER_USER == 1
 
 
-def test_전체_상한을_넘으면_본문을_안_읽고_바로_429(run):
+def test_전체_상한을_넘으면_본문을_안_읽고_바로_거절(run):
     async def scenario(world: World) -> None:
         limit = safety_config.TIMETABLE_MAX_IN_FLIGHT
         held = [asyncio.create_task(world.post(user)) for user in USERS[:limit]]
@@ -149,7 +150,7 @@ def test_한_꺼번에_몰려도_상한만큼만_처리(run):
         assert world.claude == limit
         world.release.set()
         statuses = sorted(r.status_code for r in await asyncio.gather(*tasks))
-        assert statuses == [200] * limit + [429] * (len(tasks) - limit)
+        assert statuses == [200] * limit + [502] * (len(tasks) - limit)
         assert world.cap.active == 0
 
     run(scenario)

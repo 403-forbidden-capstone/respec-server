@@ -155,7 +155,7 @@
 - 차단기 · 몰림에 막혀 **보내지 못한** 길찾기: 도보 구간이면 짧은 값을 내지 않고 길찾기 실패로(대체 값 · 확인 필요), 반복 회차는 하루 몫 · 재시도 기록 없이 다음 실행에서 다시.
 - 장애 흉내 시험: `tests/safety/`.
 - **사용자당 요청 제한**(완결점 2-14, `core/safety/rate.py`): 로그인 토큰의 사용자 id마다 몰아 쓰기 300(`USER_REQUEST_BURST`, 알람 상세 + · - 길게 누르기가 안 막히게) · 1분에 120개씩 다시 참(`USER_REQUESTS_PER_MINUTE`). 넘으면 429 `RATE_LIMITED` + `Retry-After`(초). 틀린 토큰은 안 세고(401), 서버 키 호출(반복 배치)은 제한 없음. 기억하는 사용자 10,000명 상한. `/ops/summary`의 `safety.user_limit`에 막은 수만. nginx의 IP당 제한은 그대로. 기기 키 길(`alarm-events-device` · `alarm-briefing-device` · `group-status-device`)도 키 주인의 같은 통으로 셈.
-- **시간표 사진 동시 처리**(`core/safety/inflight.py`): api 전체 3건 · 사용자마다 1건(`TIMETABLE_MAX_IN_FLIGHT*`). 본문을 읽기 전에 자리를 잡고, 넘으면 줄 없이 바로 429 `RATE_LIMITED` + `Retry-After` 10초 — 사진 본문이 커서 겹치면 컨테이너 메모리(300MB)가 모자람.
+- **시간표 사진 동시 처리**(`core/safety/inflight.py`): api 전체 3건 · 사용자마다 1건(`TIMETABLE_MAX_IN_FLIGHT*`). 본문을 읽기 전에 자리를 잡고, 넘으면 줄 없이 바로 502 `LLM_UNAVAILABLE`(`details.code` `RATE_LIMITED`) + `Retry-After` 10초 (앱이 `RATE_LIMITED`는 하루 횟수 초과로 알려서) — 사진 본문이 커서 겹치면 컨테이너 메모리(300MB)가 모자람.
 
 ## 서버 LLM 관문 (`app/ai/`, 완결점 L1 · L2)
 
