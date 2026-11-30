@@ -295,7 +295,7 @@ def test_11_11_권한이_없으면_403():
 
 
 def test_깨우기는_plan_wake_ping이_판정():
-    """깨우기(WAKE_PING)는 plan_wake_ping이 FORBIDDEN이면 403, 허용되면 보낸 사람 이름이 든 고정 문구 + 응답에 ping 상태 + 누르면 받는 사람의 기상 확인 /wake (11-05 · 11-28 · 8-02)"""
+    """깨우기(WAKE_PING)는 plan_wake_ping이 FORBIDDEN이면 403, 허용되면 문구 없는 조용한 데이터 푸시(보낸 사람 이름은 data) + 응답에 ping 상태 + 누르면 받는 사람의 기상 확인 /wake (11-05 · 11-28 · 8-02)"""
     s = Setup(())
     with pytest.raises(AppError) as e:
         run(run_notify(s.db, OTHER, request(kind="WAKE_PING"), s.opts()))
@@ -314,12 +314,40 @@ def test_깨우기는_plan_wake_ping이_판정():
         "ping": {"status": "OK", "count": 1, "limit": 3, "next_at": "2026-11-10T07:10:00Z"},
     }
     path = "/wake"  # 받는 사람이 누르면 자기 기상 확인(H08, 8-02) — 보낸 사람 쪽 그룹 화면(G03)이 아님
-    assert [[p["title"], p["body"], p["channelId"], p["data"]["path"]] for p in open_.pushes] == [
-        ["깨우기", "수연님이 깨워요", "friend_v1", path],
-        ["깨우기", "수연님이 깨워요", "friend_v1", path],
-    ]
+    # 보이는 알림이 아니라 조용한 데이터 푸시 — 받은 폰이 앱을 깨워 기상 알람을 울림 (문구 · 채널 없음, 우선순위 high, _contentAvailable)
+    assert len(open_.pushes) == 2
     assert all(
-        p["data"]["kind"] == "WAKE_PING" and p["data"]["recipientUserId"] == TARGET for p in open_.pushes
+        "title" not in p
+        and "body" not in p
+        and "channelId" not in p
+        and p["priority"] == "high"
+        and p["_contentAvailable"] is True
+        for p in open_.pushes
+    )
+    expected = {
+        "kind": "WAKE_PING",
+        "silent": True,
+        "recipientUserId": TARGET,
+        "path": path,
+        "senderName": "수연",
+    }
+    assert all(p["data"] == expected for p in open_.pushes)  # 그룹 id를 안 주면 data에도 없음
+
+
+def test_깨우기_푸시_data는_그룹_id와_이름을_조건부로_실음():
+    """그룹 id를 주면 groupId가 실림, 보낸 사람 닉네임이 비면 senderName을 빼 앱이 "친구"로 씀"""
+    with_group = Setup(())
+    run(run_notify(with_group.db, SENDER, request(kind="WAKE_PING", groupId=GROUP), with_group.opts()))
+    assert with_group.pushes and all(
+        p["data"]["groupId"] == GROUP and p["data"]["silent"] is True for p in with_group.pushes
+    )
+    no_name = Setup(())
+    no_name.db.tables["profiles"] = [
+        {**p, "nickname": "  "} if p["user_id"] == SENDER else p for p in no_name.db.rows("profiles")
+    ]
+    run(run_notify(no_name.db, SENDER, request(kind="WAKE_PING"), no_name.opts()))
+    assert no_name.pushes and all(
+        "senderName" not in p["data"] and p["data"]["kind"] == "WAKE_PING" for p in no_name.pushes
     )
 
 

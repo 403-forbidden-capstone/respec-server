@@ -249,33 +249,49 @@ async def _notify_one(
             return {"sent": 0, "failed": 0, "ping": reserved["ping"]}
 
     sender_profile = next((p for p in profiles if p["user_id"] == sender_id), None)
-    copy = compose_copy(
-        kind,
-        {
-            "senderName": sender_profile.get("nickname") if sender_profile else None,
-            **(
-                {
-                    "previousAt": proposal["from_at"],
-                    "newAt": proposal["to_at"],
-                    "alarmType": proposal["alarm_type"],
-                    "now": options.now,
-                }
-                if proposal
-                else {}
-            ),
-            "timeZone": target_profile.get("timezone"),
-        },
-    )
+    sender_name = sender_profile.get("nickname") if sender_profile else None
     path = PATHS[kind]  # 깨우기를 누르면 받는 사람의 기상 확인(H08) — 보낸 사람이 본 그룹 화면(G03)이 아님
-    data = {
-        "kind": kind,
-        "recipientUserId": target,
-        "path": path,
-        **({"alarmId": proposal["alarm_id"], "proposalId": proposal["proposal_id"]} if proposal else {}),
-    }
-    messages: list[OutgoingMessage] = [
-        {"to": r["token"], **copy, "channelId": CHANNEL_IDS[kind], "data": data} for r in rows
-    ]
+    messages: list[OutgoingMessage]
+    if wake:
+        # 깨우기는 보이는 알림이 아니라 조용한 데이터 푸시 — 받은 폰이 앱을 백그라운드로 깨워 그 사람의 오늘 기상 알람을 지금 울림 (앱이 꺼져 있으면 보이는 알림은 앱 코드가 안 돌아 자는 사람이 못 들음).
+        # 알람을 못 울리는 폰은 앱이 같은 문구("깨우기" / "○○님이 깨워요")의 로컬 알림으로 대신함. 우선순위 · 모양은 send_group_push의 조용한 항목과 같음
+        name = sender_name.strip() if isinstance(sender_name, str) and sender_name.strip() else None
+        wake_data = {
+            "kind": kind,
+            "silent": True,
+            "recipientUserId": target,
+            "path": path,
+            **({"groupId": req["groupId"]} if req.get("groupId") else {}),
+            **({"senderName": name} if name else {}),
+        }
+        messages = [
+            {"to": r["token"], "title": "", "body": "", "silent": True, "data": wake_data} for r in rows
+        ]
+    else:
+        copy = compose_copy(
+            kind,
+            {
+                "senderName": sender_name,
+                **(
+                    {
+                        "previousAt": proposal["from_at"],
+                        "newAt": proposal["to_at"],
+                        "alarmType": proposal["alarm_type"],
+                        "now": options.now,
+                    }
+                    if proposal
+                    else {}
+                ),
+                "timeZone": target_profile.get("timezone"),
+            },
+        )
+        data = {
+            "kind": kind,
+            "recipientUserId": target,
+            "path": path,
+            **({"alarmId": proposal["alarm_id"], "proposalId": proposal["proposal_id"]} if proposal else {}),
+        }
+        messages = [{"to": r["token"], **copy, "channelId": CHANNEL_IDS[kind], "data": data} for r in rows]
     delivered = await deliver(service, kind, messages, {r["token"]: target for r in rows}, options)
     if reserved is None:
         return delivered
