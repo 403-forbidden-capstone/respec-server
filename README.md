@@ -1,6 +1,80 @@
 # respec-server
 
-Re:Spec Alarm 서버(FastAPI · EC2). Supabase Edge 함수가 하던 알람 계산을 서버로 옮기는 중이고, **어디서 돌지는 DB 표 한 줄(`server_routes`)로 정함** — 값은 지금 전부 `edge`(옛 길 그대로), 언제든 `edge`로 되돌림.
+[Re:Spec Alarm](https://github.com/403-forbidden-capstone)의 알람 서버입니다.
+
+![FastAPI](https://img.shields.io/badge/FastAPI-24292f?style=flat-square&logo=fastapi&logoColor=white)
+![Python](https://img.shields.io/badge/Python-24292f?style=flat-square&logo=python&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-24292f?style=flat-square&logo=docker&logoColor=white)
+![AWS EC2](https://img.shields.io/badge/AWS_EC2-24292f?style=flat-square&logo=amazonec2&logoColor=white)
+![nginx](https://img.shields.io/badge/nginx-24292f?style=flat-square&logo=nginx&logoColor=white)
+
+## 역할
+
+약속 하나가 들어오면 그 사람의 기상 · 준비 · 출발 알람을 계산하고, 알람이 울린 뒤에는 실제로 일어났는지 확인하는 일을 맡습니다.
+
+| 맡는 일 | 내용 |
+|---|---|
+| 알람 계산 | 약속 시각에서 이동시간 · 준비시간을 역산 |
+| 준비시간 예측 | CatBoost 모델로 개인 준비시간 예측 |
+| 백그라운드 작업 | 기상 확인, 반복 알람 회차 생성, 저녁 제안 |
+| LLM 호출 | 대화에서 의도 추출 → 실행 → 응답 |
+| 이동시간 | 카카오 길찾기, 실패하면 추정값 |
+| 알람 관리 · 푸시 | 알람 변경 · 기상 · 약속 알림 발송 |
+
+처음에는 이 일을 전부 Supabase Edge 함수가 했습니다. Edge 함수는 요청이 올 때만 떴다가 사라지기 때문에, 계속 떠 있어야 하는 일을 맡기기 어려웠습니다.
+
+| 서버 분리 이유 | 내용 |
+|---|---|
+| 모델 서빙 | 준비시간 예측 모델을 같은 인스턴스에서 서빙하고 알람 계산에서 바로 호출 |
+| 상태를 기억함 | 외부 API 연결 재사용, 장애가 난 API 차단, 사용자별 호출 · 비용 집계 |
+| 정해진 시각에 일함 | 5분마다 기상 확인 · 반복 회차, 매일 저녁 제안 |
+
+## 구조
+
+<img src="docs/img/architecture.png" alt="시스템 구성도: Android 앱, 알람 서버, Supabase, 외부 API" />
+
+AWS EC2 한 대에서 Docker 컨테이너 셋(`api` · `scheduler` · `prepare-ml`)이 nginx 뒤에서 돕니다. 데이터와 로그인은 Supabase에 있고, 서버는 계산과 외부 호출만 맡습니다.
+
+## 설계 의도
+
+알람 서비스라서 "서버가 멈춰도 알람은 울리고 저장은 되어야 한다"를 기준으로 삼았습니다.
+
+| 구조 | 이유 |
+|---|---|
+| Edge 함수를 지우지 않고 예비로 둠 | 서버 한 대가 멈추면 전부 멈춤. 함수마다 처리할 곳을 DB 표 한 줄(`server_routes`)로 정하고, 서버가 멈추면 Edge가 이어받고 살아나면 돌아옴 |
+| 한 번에 옮기지 않고 단계로 | `edge` → `canary`(지정 계정만) → `server`. 문제가 생기면 표 한 줄로 되돌림 |
+| 옮긴 결과를 대조 | 같은 요청을 Edge와 서버에 보내 응답 · DB 행이 같은지 비교한 뒤에만 전환 |
+| 배포 실패는 스스로 복구 | 배포 직후 점검이 실패하면 직전 정상 버전으로 자동 되돌림 |
+| 외부 장애를 서버 안에서 끊음 | 카카오 · Gemini가 느리거나 멈추면 시간 제한 · 차단기 · 대체 응답으로 다른 요청을 지킴 |
+| LLM 호출을 한 곳으로 | 대체 모델 · 비용 상한 · 프롬프트 판 교체를 한 군데에서 관리 |
+
+## 검증 결과
+
+| 실험 | 결과 | 문서 |
+|---|---|---|
+| 서버 멈춤 연습 | 멈춘 뒤 200초에 전부 Edge로, 켠 뒤 309초에 복귀(운영) | [장애 연습 5종](docs/drills/README.md) |
+| LLM 공급자 장애 | 주 모델이 계속 503이거나 멈출 때 서버 실패 0, Edge는 전부 실패(로컬) | [전 · 후 숫자](docs/llm_P1-P5_전후.md) |
+| 부하 시험 | 서버 한 대가 실패 없이 받은 가장 큰 단계는 동시 60명(p95 444ms) | [결과](dev/load/results/2026-11-30.md) |
+
+## 팀
+
+| 이름 | 맡은 일 | 작업 |
+|---|---|---|
+| 김지형 [@vmgfh878-art](https://github.com/vmgfh878-art) | 서버 설계 · 배포 · 스케줄러 · 알람 계산과 AI 함수 이전 · 장애 대응 · 운영 지표 | [PR](https://github.com/403-forbidden-capstone/respec-server/pulls?q=is%3Apr+is%3Amerged+author%3Avmgfh878-art) |
+| 유혜린 [@hyeren22](https://github.com/hyeren22) | 준비시간 예측(CatBoost) 계산 경로 · 예측 서버 이미지 | [PR](https://github.com/403-forbidden-capstone/respec-server/pulls?q=is%3Apr+is%3Amerged+author%3Ahyeren22) |
+
+## 코드 구조
+
+| 위치 | 내용 |
+|---|---|
+| `api/app/routers` | `/fn/*` 주소. Edge 함수 이름과 1:1 |
+| `api/app/shared` | 알람 계산 · 저장 · 수정 · 반복 · 기상 확인 · 푸시 |
+| `api/app/talk` · `ai` | AI 대화, LLM 관문, 프롬프트 판 |
+| `api/app/core/safety` | 시간 예산 · 차단기 · 동시 수 · 요청 제한 |
+| `api/app/scheduler.py` | 백그라운드 작업, 하트비트 |
+| `deploy/` · `dev/` | 배포 · 자동 복구 스크립트, 대조 시험 · 부하 시험 도구 |
+
+## 운영 문서
 
 | 보고 싶은 것 | 문서 |
 |---|---|
