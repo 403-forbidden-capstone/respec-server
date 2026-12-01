@@ -104,10 +104,12 @@ async def call[T](
     sleep: Sleep | None = None,
     remaining: Remaining = budget.remaining,
     min_attempt: float | None = None,
+    queue_timeout: float | None = None,
 ) -> T:
     """attempt는 받은 초를 그 호출의 httpx timeout으로도 넘길 것(_within 참고).
     name = 지표 · 차단기 이름. attempt(남은 초)는 시도 하나. timeout · retries · sleep은 policy 값을 바꿀 때만.
-    remaining = 남은 시간을 주는 함수(기본 요청 마감), min_attempt = 다시 보내려면 남아 있어야 하는 시간"""
+    remaining = 남은 시간을 주는 함수(기본 요청 마감), min_attempt = 다시 보내려면 남아 있어야 하는 시간,
+    queue_timeout = 줄에서 차례를 기다리는 최대(기본은 시도에 쓸 수 있는 시간만큼) — 넘으면 Overloaded"""
     per_call = policy.timeout if timeout is None else timeout
     max_retries = policy.retries if retries is None else retries
     breaker = registry().breaker(name) if policy.breaker else None
@@ -129,7 +131,7 @@ async def call[T](
                 raise CircuitOpen(name)
             try:
                 if limiter is not None:
-                    await limiter.acquire(seconds)
+                    await limiter.acquire(seconds if queue_timeout is None else min(seconds, queue_timeout))
                 try:
                     if limiter is not None:
                         seconds = _attempt_timeout(name, per_call, remaining)  # 줄에서 기다린 만큼 줄어듦

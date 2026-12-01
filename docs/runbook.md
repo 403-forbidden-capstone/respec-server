@@ -306,3 +306,48 @@ update public.server_routes set mode = 'edge' where kind = 'job' and name = 'voi
 | `AI_LIMIT_RPM` · `AI_LIMIT_TPM` · `AI_LIMIT_RPD` · `AI_LIMIT_CONCURRENCY` | 8 · 200000 · 300 · 4 (0 = 끔). Edge 비밀값과 따로, 서버도 함수마다 따로 셈 |
 
 **nginx 변경은 배포로 반영 안 됨** — `deploy/nginx/*`를 바꾼 PR(E5: 브리핑 두 주소 대기 95초 · 시간표 본문 6MB)은 머지 뒤 `deploy/server-setup.md` 8절대로 올려 `bootstrap.sh --skip-upgrade`를 다시 돌림. 안 돌리면 본문이 1MB를 넘는 시간표 사진은 413, 60초를 넘는 브리핑은 504. 위 AI 함수 줄을 `canary` · `server`로 바꾸기 전에 반영함.
+
+## 9. 예측 모델 판 바꾸기 · 되돌리기
+
+**판** = 서버의 폴더 하나 `/srv/respec/models/<판>/` (`c1_mae.cbm` · `w4_mae.cbm`, 설문 모델을 쓰면 `prep_start_ratio_v2.cbm` · `.manifest.json`도 같이). 어느 판을 쓸지는 서버 레포 `deploy/versions.env`의 **`ML_MODEL` 한 줄**. 판 이름은 폴더 이름(영문 · 숫자 · `_` · `-`만, 점 안 됨).
+
+| 하고 싶은 것 | 한 줄 | 끝 확인 |
+|---|---|---|
+| **바꾸기** | 서버 레포 PR: `ML_MODEL=<새 판>` → 머지(자동 배포) | `curl -s https://api.respecalarm.com/ml/health` 의 `version` 이 `<새 판>@…` |
+| **되돌리기** (급할 때, PC) | `ssh -i ~/.ssh/respec-deploy-key deploy@3.38.123.6 "deploy sha-<바꾸기 전 7자리>"` | 같은 주소의 `version` 이 `<옛 판>@…` |
+| 되돌리기 (마무리) | 서버 레포 PR: `ML_MODEL=<옛 판>` | 다음 배포 뒤에도 옛 판 |
+
+- 급한 되돌리기는 그 태그의 compose · `versions.env`를 다시 올리는 것이라 **api 코드도 그 태그로** 감. `main`에는 새 판이 남아 있어 다음 머지가 다시 올림 → 마무리 PR까지 할 것. `rollback` 명령은 "마지막 정상 버전"이라 바꾸기가 성공한 뒤에는 되돌리기가 아님(3절).
+- 급한 되돌리기에 쓸 태그는 **바꾸기를 머지하기 전에** `status`의 `API_TAG`를 적어 둠(`ssh -i ~/.ssh/respec-deploy-key deploy@3.38.123.6 status`). `main`에는 배포를 안 만드는 커밋(문서 · 상태 스냅샷)이 섞여 커밋 목록의 직전 것은 틀릴 수 있음.
+- 새 판이 안 올라가면(폴더 없음 · 파일 깨짐 · 예측 실패) 예측 서버가 healthy가 안 돼 배포가 **직전 버전으로 자동으로 되돌아감**(Actions 실패, `deploy.log`). 옛 판 폴더는 지우지 않음.
+- 바꾸는 동안 예측 서버가 다시 뜨는 몇 초는 알람 계산이 P80으로 감(오류 아님).
+
+**한 번만 먼저** (`v4_age_only` 밖의 판을 처음 쓰기 전, 둘 다):
+
+1. `ML_TAG`가 판 이름을 주는 예측 이미지(본 레포 #696 머지 뒤에 게시된 태그)여야 함. `sha-7f7103f`는 `/ml/health`에 `version`이 없어 위 "끝 확인" · 해시 대조를 못 하고, 읽히기만 하고 예측은 못 하는 모델이 자동으로 안 되돌아감.
+2. 서버의 정책 점검기가 판 폴더를 허용하는 새 것이어야 함. `deploy/server-setup.md` 8절대로 올려 `bootstrap.sh --skip-upgrade`. 확인: `grep -c model_mount_ok /usr/local/lib/respec/compose-policy.py` 가 0이 아님. 안 하면 배포 전 점검이 "마운트는 …v4_age_only…"로 막고 돌던 것은 그대로.
+
+**새 판 폴더 올리기** — 설문 모델을 안 쓰면 `prep_start_ratio_v2.*` 두 파일은 빼고. PC(파일이 있는 폴더에서):
+
+```bash
+scp -i ~/.ssh/respec-server-key.pem c1_mae.cbm w4_mae.cbm prep_start_ratio_v2.cbm prep_start_ratio_v2.manifest.json ubuntu@3.38.123.6:/tmp/
+```
+
+서버(ubuntu 계정):
+
+```bash
+sudo install -d -m 0755 -o root -g root /srv/respec/models/<새 판>
+sudo install -m 0644 -o root -g root /tmp/c1_mae.cbm /tmp/w4_mae.cbm /tmp/prep_start_ratio_v2.cbm /tmp/prep_start_ratio_v2.manifest.json /srv/respec/models/<새 판>/
+sudo sh -c 'sha256sum /srv/respec/models/<새 판>/*.cbm'
+```
+
+해시 앞 8자리가 `/ml/health`의 `versions`에 보이는 값. (`/srv/respec`은 `deploy` 계정 소유라 `sudo` 없이는 안 보임.)
+
+**어떤 판이 이 알람을 정했나**: 알람 미리보기 응답의 `prepare.model_version`과 로그(저장 응답에는 판이 없고 로그에만 남음).
+
+```bash
+sudo docker logs respec-api-1 2>&1 | grep "respec.predict"
+sudo docker logs respec-scheduler-1 2>&1 | grep "respec.predict"
+```
+
+`predict saved appointment_id=… model=… version=<판>@<해시>`는 알람 저장(`alarm-commit`)만 남김. 일정 수정 · 반복 회차는 `predict used model=… version=…`뿐이라 일정과는 시각으로 맞춰 봄. 컨테이너 로그라 **다음 배포(컨테이너 새로 만듦) 때 없어짐** — DB에 남기는 칸은 아직 없음. `/ops/summary`의 `predict`(호출 · 대체 · 비율 · 기다린 p95)와 `alive.probe_ml.version`(지금 판)도 같이 봄.

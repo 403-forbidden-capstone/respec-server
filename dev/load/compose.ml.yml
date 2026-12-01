@@ -1,0 +1,36 @@
+# 예측 서버가 정상 · 느림 · 꺼짐일 때 알람 계산 재기 (완결점 3-3) — compose.load.yml 위에 겹쳐 씀. 순서는 README.md "예측 서버"
+#   api → prepare-ml(중계, 지연을 끼움) → prepare-ml-real(진짜 예측 이미지, 운영처럼 512MiB · 코어 0 · 1)
+# 예측 이미지는 본 레포 services/prepare-ml을 빌드한 것(LOAD_ML_IMAGE), 모델 .cbm은 깃 밖 폴더(LOAD_ML_MODELS)
+services:
+  api:
+    environment:
+      PREPARE_ML_URL: http://prepare-ml:8091
+      PREPARE_ML_API_TOKEN: load-local-only-ml-token
+      OPS_KEY: load-local-only-ops-key-000000000000
+    # 밖의 이름 서버를 끊음(필요한 이름은 컨테이너 이름 · host.docker.internal뿐) — 멈춘 컨테이너 이름이 바로 "없음"이 되게.
+    # 안 끊으면 Docker Desktop은 밖에 물어보느라 3.8초가 걸려 "죽음"이 "답 없음"처럼 보임
+    dns: ["127.0.0.1"]
+
+  prepare-ml:
+    image: ${LOAD_IMAGE:-respec-api:load}
+    command: ["python", "/load/ml_relay.py"]
+    volumes:
+      - ./:/load:ro
+    ports:
+      - "127.0.0.1:${LOAD_ML_PORT:-28392}:8091"
+    cpuset: "2,3" # 중계는 서버 코어 밖에서
+    init: true
+
+  prepare-ml-real:
+    image: ${LOAD_ML_IMAGE:?예측 이미지를 먼저 빌드해 이름을 넣음}
+    environment:
+      CATBOOST_API_TOKEN: load-local-only-ml-token
+      CATBOOST_MODEL_DIR: /app/models/${LOAD_ML_MODEL:-v4_age_only}
+    volumes:
+      - type: bind
+        source: ${LOAD_ML_MODELS:?모델 .cbm 폴더의 절대 경로}
+        target: /app/models/${LOAD_ML_MODEL:-v4_age_only}
+        read_only: true
+    mem_limit: 512m
+    cpuset: "0,1"
+    init: true

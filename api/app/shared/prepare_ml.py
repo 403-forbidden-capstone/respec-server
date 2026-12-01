@@ -2,13 +2,18 @@
 
 실험 기능이고 기본은 꺼짐. 켜는 조건 6가지(plan.py `_optional_ml_prediction`): 기능 플래그 · 이 계획이 허용 · 사용자 UUID 허용 목록 ·
 URL · 토큰 · 검증된 프로필(서버 전용 표). 어느 하나라도 어긋나거나 호출이 실패하면 None → 원래 P80 계산으로.
-안전장치(core/safety): 1.5초(요청 마감이 더 짧으면 남은 시간) · 다시 하지 않음 · 차단기 · 동시 2(줄 20). 막혀도 None → P80.
+판 이름(서버판): 예측 서버가 답에 넣는 `version`(모델 폴더@.cbm 해시 앞자리)을 값과 같이 돌려주고 로그에 남김 — 옛 이미지는 안 주므로 없어도 됨.
+안전장치(core/safety): 줄 대기 + 시도를 합쳐 1.5초(요청 마감이 더 짧으면 남은 시간) · 줄에서는 0.3초까지 · 다시 하지 않음 ·
+차단기 · 동시 2(줄 20). 막혀도 None → P80.
 MlPrediction · MlRequest · MlProfile은 JSON 모양이라 dict(TypedDict) — 키 이름은 원본 그대로.
 """
 
 import json
+import logging
 import math
 import re
+import time
+from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal, NotRequired, TypedDict
 from urllib.parse import urlsplit
@@ -17,9 +22,12 @@ import httpx
 
 from ..core import safety
 from ..core.read import js_trim
+from ..core.safety import budget
 from ..kakao_parse import out_number
 from .js import ms, parse_iso
 from .tz import local_date_key
+
+log = logging.getLogger("respec.predict")
 
 MlModel = Literal["c1_mae", "w4_mae"]
 
@@ -27,6 +35,7 @@ MlModel = Literal["c1_mae", "w4_mae"]
 class MlPrediction(TypedDict):
     model: MlModel
     minutes: int
+    version: NotRequired[str]  # 어떤 판이 답했는지 (예: v4_age_only@16cc8bd7)
 
 
 class MlProfile(TypedDict, total=False):
@@ -54,6 +63,21 @@ PLAIN_HTTP_HOSTS = ("localhost", "127.0.0.1", "host.docker.internal", "prepare-m
 # Production inference is restricted to explicitly approved test user UUIDs.
 # Empty or malformed allowlists fail closed, even when PREPARE_ML_ENABLED=1.
 _UUID_PATTERN = re.compile(r"^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\Z", re.IGNORECASE)
+
+
+# 로그 · 응답에 그대로 싣으므로 정한 모양만 (폴더 이름@해시 앞 8자리)
+_VERSION_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}@[0-9a-f]{8}")
+
+
+def version_of(body: dict) -> str | None:
+    """예측 응답의 판 이름 — 없거나(옛 이미지) 모양이 다르면 None. 값(분)을 쓰는지에는 영향 없음"""
+    value = body.get("version")
+    return value if isinstance(value, str) and _VERSION_PATTERN.fullmatch(value) else None
+
+
+def note_used(model: str, version: str | None) -> None:
+    """예측 값을 받은 한 번 — 사용자 · 입력 · 값은 안 남김"""
+    log.info("predict used model=%s version=%s", model, version or "-")
 
 
 def may_use_ml(
@@ -195,6 +219,29 @@ def _is_integer(value: Any) -> bool:
     return isinstance(value, float) and value.is_integer()
 
 
+async def call_predict(
+    attempt: Callable[[float], Awaitable[httpx.Response]], seconds: float | None = None
+) -> httpx.Response:
+    """예측 서버 호출 한 번(C1/W4 · 설문 v2가 같이 씀) — 줄에서 기다린 시간과 시도를 합쳐 seconds(기본 1.5초) 안.
+    요청 마감이 더 짧으면 그쪽. 줄에서 PREDICT_QUEUE_RATIO를 넘게 기다리면 보내지 않음(Overloaded)"""
+    total = safety.config.PREDICT.timeout if seconds is None else seconds
+    deadline = time.monotonic() + total
+
+    def left() -> float:
+        mine = max(0.0, deadline - time.monotonic())
+        request_left = budget.remaining()
+        return mine if request_left is None else min(mine, request_left)
+
+    return await safety.call(
+        safety.config.PREDICT,
+        "predict",
+        attempt,
+        timeout=total,
+        remaining=left,
+        queue_timeout=total * safety.config.PREDICT_QUEUE_RATIO,
+    )
+
+
 async def request_ml_prediction(
     client: httpx.AsyncClient, request: MlRequest, config: MlConfig
 ) -> MlPrediction | None:
@@ -229,10 +276,14 @@ async def request_ml_prediction(
             or minutes > 240
         ):
             return None
-        return {"model": request["model"], "minutes": int(minutes)}
+        prediction: MlPrediction = {"model": request["model"], "minutes": int(minutes)}
+        if version := version_of(body):
+            prediction["version"] = version
+        note_used(request["model"], version)
+        return prediction
 
     try:
-        # 요청 전체(응답 읽기까지)에 시간 제한 — 원본의 AbortController와 같음
-        return read(await safety.call(safety.config.PREDICT, "predict", post, timeout=timeout_ms / 1000))
+        # 요청 전체(줄 대기 · 응답 읽기까지)에 시간 제한 — 원본의 AbortController와 같음
+        return read(await call_predict(post, timeout_ms / 1000))
     except Exception:
         return None  # Optional model: callers preserve the existing prepare-time calculation.

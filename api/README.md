@@ -93,6 +93,10 @@
 - 표를 바꾸면 **최대 30초 + `/health/deep` 결과 캐시(기본 5초) 안에** `/health/deep`에 보임 (완결점 2-3: 1분 안)
 - 확인 절차(운영): Supabase 대시보드 SQL Editor에서 `update public.server_settings set value = '<허용할 user_id>' where key = 'prepare_ml_allowed_user_ids';` 한 줄 → 1분 안에 `GET /health/deep`(토큰 없이)의 `ml.allowed_count`가 바뀜. 값 바꾸는 문장 모음은 본 레포 `supabase/ops/server-settings.sql`
 
+**어떤 판이 답했나** (완결점 3-3): 예측 서버가 `version`(`<모델 폴더>@<.cbm 해시 앞 8자리>`)을 주면 미리보기 응답의 `prepare.model_version`과 로그(`respec.predict`)에 남김: 값을 받을 때 `predict used model=… version=…`(api · 반복 회차는 scheduler 로그), 알람 저장(`alarm-commit`)이 모델 값으로 저장할 때 `predict saved appointment_id=… model=… version=…`. **일정 수정 · 반복 회차의 저장에는 `saved` 줄이 없음**(`used`만). DB에는 판 칸이 없음. 옛 예측 이미지는 판을 안 주고(로그에 `-`) 값은 그대로 씀. 판 바꾸기 · 되돌리기는 [`docs/runbook.md`](../docs/runbook.md) 9절.
+
+`/ops/summary`의 `predict`(종류 `c1w4` · `pure_prep_v2`, 프로세스 메모리 값): 최근 1시간 `h1` = 호출 `attempts` · 대체 `fallback` · 비율 `fallback_rate` · 알람 계산이 예측을 기다린 시간 `p50_ms` · `p95_ms`(성공 · 대체 모두, 차단기가 열려 안 부른 것은 0에 가까움), 오늘 `today` = 호출 · 대체 · 비율. 지금 판은 `alive.probe_ml.version`(C1 · W4만. 설문 모델의 판은 예측 서버 `/health`의 `versions`).
+
 ## 스케줄러 (`app/scheduler.py` · `jobs.py` · `db.py`, S3 · 완결점 1-10)
 
 예약 작업을 도는 프로세스(하나라 중복 없음). 설계 7절. 웹 비유: pg_cron(Supabase)이 "5분마다 Edge 함수를 부르는 알람"이라면, 이 프로세스는 같은 일을 서버가 대신 하되 **표(`server_routes`)가 허락한 작업만** 하는 일꾼임.
@@ -141,13 +145,14 @@
 | 호출 | 시간 제한 | 다시 하기 | 차단기 | 동시 수(줄) | 막히거나 실패하면 |
 |---|---|---|---|---|---|
 | 카카오(주소마다) | 4초(httpx 동작마다) | 429 · 5xx · 연결 끊김 1번 | 주소마다 | 4 (20) | 장소 함수는 502 · 몰림이면 503 `OVERLOADED` · 길찾기는 내 기록 중앙값 → 직선 근사(확인 필요) |
-| 예측 서버 | 1.5초 | 안 함 | 하나 | 2 (20) | P80 · 직접 넣은 준비시간 |
+| 예측 서버 | 1.5초 (줄 대기 포함, 줄에서는 0.3초까지) | 안 함 | 하나 | 2 (20) | P80 · 직접 넣은 준비시간 |
 | 푸시(Expo) | 5초(연결 2.5초) | 429 · 5xx · 연결 실패(연결 시간 초과 포함) 1번 | 안 씀 | 안 씀 | 실패로 셈(시간 초과는 다시 안 보냄 — 두 번 갈 수 있어서) |
 | DB 읽기(GET · HEAD) | 3초(httpx 동작마다) | 429 · 5xx · 연결 끊김 1번 | 안 씀 | 안 씀 | 기존 오류 번역 |
 | DB 쓰기 · rpc | 3초(httpx 동작마다) | 안 함 | 안 씀 | 안 씀 | 도중에 끊지 않음 |
 | Gemini Live 토큰 | 10초 | 안 함 | 안 씀 | 4 (20) | 503 `VOICE_UNAVAILABLE` (DB와 같은 연결 풀이라 동시 수를 묶음) |
 
 - **요청 마감**: 요청마다 전체 시간(장소 4 · 미리보기 18 · 저장 · 수정 25 · AI 주소는 아래 "AI 주소" 표 · 그 밖의 `/fn/*` 15초, 반복 회차는 없음)을 정하고 바깥 호출은 남은 시간만 기다림. **쓰기를 한 번이라도 시작하면 그 요청에는 마감을 더 적용하지 않음**(반쯤 저장되는 것 방지).
+- **예측의 1.5초**는 줄에서 기다린 시간까지 합친 값(`app/shared/prepare_ml.py` `call_predict`). 줄에서는 0.3초(`PREDICT_QUEUE_RATIO`)까지만 기다리고 넘으면 보내지 않음 — 줄에서 오래 기다린 짧은 시도만 남으면 시간 초과가 차단기에 안 세어져, 답 없는 예측 서버를 계속 부르게 됨.
 - 다시 하기 전 기다림은 0.5 ~ 1초(흔들기). `Retry-After`가 2초보다 길면 다시 안 함. 남은 시간이 모자라도 안 함.
 - 차단기: 1분 안 10건 이상 · 실패 절반 이상이면 30초 동안 안 부르고 바로 대체, 그 뒤 한 건 시험. 4xx(429 빼고)는 실패로 안 셈.
 - 동시 수 · 차단기 상태는 프로세스(api · scheduler)마다 따로이고 배포하면 0부터. `/ops/summary`의 `safety`에 합계(차단기 · 동시 수 · 다시 보낸 수 · 대체한 수)만 보임.

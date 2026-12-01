@@ -144,6 +144,26 @@ def test_prediction_functions_exist_and_fallback_is_counted(registry):
     assert [c for *_, c in predict["pure_prep_v2"]] == [0]
 
 
+def test_prediction_wait_time_is_recorded(registry):
+    """알람 계산이 예측을 기다린 시간이 /ops/summary의 predict 줄(p95)이 됨"""
+
+    async def slow(_):
+        await asyncio.sleep(0.05)
+        return httpx.Response(500)
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(slow)) as client:
+            return await plan.request_ml_prediction(
+                client,
+                {"model": "c1_mae", "features": {}},
+                {"enabled": True, "url": "http://127.0.0.1:8091", "token": "t"},
+            )
+
+    assert asyncio.run(go()) is None
+    [(_, ms, code)] = registry.export()["predict"]["c1w4"]
+    assert code == 0 and 40 <= ms < 1500
+
+
 def test_uninstall_restores(registry):
     instrument.uninstall()
     assert not hasattr(httpx.AsyncClient.send, "__wrapped__")

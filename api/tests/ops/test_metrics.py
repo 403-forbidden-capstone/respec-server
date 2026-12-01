@@ -63,10 +63,10 @@ def test_daily_counts_roll_over_at_korean_midnight_and_keep_two_days():
 
 def test_predict_fallback_is_counted():
     registry = Registry()
-    registry.predict("c1w4", True)
-    registry.predict("c1w4", False)
+    registry.predict("c1w4", True, 12.0)
+    registry.predict("c1w4", False, 1500.0)
     exported = registry.export()
-    assert [code for *_, code in exported["predict"]["c1w4"]] == [1, 0]
+    assert [(ms, code) for _, ms, code in exported["predict"]["c1w4"]] == [(12.0, 1), (1500.0, 0)]
     assert next(iter(exported["daily"].values()))["predict:c1w4"]["fail"] == 1
 
 

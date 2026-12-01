@@ -38,6 +38,22 @@ uv run --directory api python ../dev/load/drill.py failover  # 자동 넘김 · 
 
 내리기: `docker compose -f dev/load/compose.load.yml down`, `fakes.py` 창 닫기, 격리 스택 `stop`.
 
+## 예측 서버 (완결점 3-3)
+
+예측이 정상 · 느림 · 죽음일 때 알람 계산(`alarm-suggest` · `alarm-commit`)의 응답 시간과 P80 대체 비율. 위 준비 1 ~ 4 · 가짜 서비스(3번)까지 한 뒤:
+
+```bash
+docker build -t respec-prepare-ml:local <본 레포>/services/prepare-ml
+export LOAD_ML_IMAGE=respec-prepare-ml:local LOAD_ML_MODELS=<c1_mae.cbm · w4_mae.cbm이 있는 폴더의 절대 경로>   # 깃 밖에 둠
+LOAD_SUPABASE_PORT=28321 docker compose -f dev/load/compose.load.yml -f dev/load/compose.ml.yml up -d api prepare-ml prepare-ml-real
+uv run --directory api python ../dev/load/predict_drill.py        # dev/.stack/predict-drill.md
+docker compose -f dev/load/compose.load.yml -f dev/load/compose.ml.yml down
+```
+
+- api가 부르는 `prepare-ml`은 지연을 끼우는 중계(`ml_relay.py`)이고 그 뒤에 진짜 예측 이미지. 중계 컨테이너를 멈추는 것이 "죽음"
+- 대본이 로컬 DB에 예측 설정(`server_settings`)을 켜고 시험 계정 20개의 검증 프로필을 넣음. 끝나면 설정만 끄고 프로필 행은 로컬 DB에 남음
+- 모델 파일이 없으면 본 레포 `services/prepare-ml/make_test_models.py`로 가짜 모델을 만들어 길만 확인할 수 있음(값 · 속도는 의미 없음)
+
 ## 가정 (결과를 읽을 때)
 
 | 항목 | 가정 |
