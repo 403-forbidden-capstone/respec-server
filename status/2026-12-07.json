@@ -1,0 +1,40 @@
+{
+ "taken_at": "2026-12-07T08:36:24Z",
+ "kst_date": "2026-12-07",
+ "trigger": "schedule",
+ "base": "https://api.respecalarm.com",
+ "up": true,
+ "health": {
+  "status": 200,
+  "ms": 460,
+  "error": null,
+  "version": "sha-28fd593"
+ },
+ "deep": {
+  "status": 200,
+  "ms": 585,
+  "error": null,
+  "body": {
+   "status": "ok",
+   "checks": {
+    "auth": "ok",
+    "db": "ok",
+    "scheduler": "ok"
+   },
+   "ml": {
+    "enabled": false,
+    "codebook_version": "2024-time-use-age-holiday-v1",
+    "allowed_count": 3,
+    "source": "table"
+   }
+  }
+ },
+ "summary_error": null,
+ "alive": {
+  "scheduler": true,
+  "probe_api": true,
+  "probe_ml": true,
+  "db": true,
+  "host_timer": true
+ }
+}
