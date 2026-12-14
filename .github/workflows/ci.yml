@@ -24,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # setup-uv는 v10 같은 큰 번호 태그가 없고 정확한 버전만 있음
-      - uses: astral-sh/setup-uv@v10.3.3
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
           cache-dependency-glob: api/uv.lock
