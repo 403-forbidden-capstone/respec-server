@@ -1,18 +1,18 @@
 {
- "taken_at": "2026-12-27T06:01:58Z",
- "kst_date": "2026-12-27",
+ "taken_at": "2026-12-28T06:58:44Z",
+ "kst_date": "2026-12-28",
  "trigger": "schedule",
  "base": "https://api.respecalarm.com",
  "up": true,
  "health": {
   "status": 200,
-  "ms": 432,
+  "ms": 598,
   "error": null,
   "version": "sha-28fd593"
  },
  "deep": {
   "status": 200,
-  "ms": 526,
+  "ms": 732,
   "error": null,
   "body": {
    "status": "ok",
